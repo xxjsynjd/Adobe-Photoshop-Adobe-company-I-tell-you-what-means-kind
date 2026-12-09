@@ -24,6 +24,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 仓库里那份 Termux 前缀树（data/data/com.termux/...）在 Windows 上会撞 MAX_PATH，
+          # 且整仓 775MB，只取应用目录与工作流即可
+          sparse-checkout: |
+            inspect
+            .github
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:

@@ -25,9 +25,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 APP = "PhotoForge"
 
 
-def run(cmd):
+def run(cmd, cwd=None):
     print("+", " ".join(cmd))
-    subprocess.check_call(cmd, cwd=ROOT)
+    subprocess.check_call(cmd, cwd=cwd or ROOT)
 
 
 def zip_dir(src, out_zip):
@@ -64,8 +64,11 @@ def main():
     if is_mac:
         target = os.path.join(dist_root, APP + ".app")
         out = os.path.join(dist_root, "PhotoForge-macos.zip")
-        run(["zip", "-qr", "-y", out, os.path.relpath(target, dist_root)]) \
-            if shutil.which("zip") else zip_dir(target, out)
+        if shutil.which("ditto"):        # ditto 才能保住 .app 的符号链接与资源派生属性
+            run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",
+                 os.path.basename(target), out], cwd=dist_root)
+        else:
+            zip_dir(target, out)
     elif is_win:
         target = os.path.join(dist_root, APP)
         out = os.path.join(dist_root, "PhotoForge-win64.zip")
