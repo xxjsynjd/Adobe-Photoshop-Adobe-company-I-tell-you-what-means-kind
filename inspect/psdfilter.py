@@ -32,8 +32,12 @@ from tkinter import ttk, messagebox
 import psdedit as E
 import psdedit_ui as EDU
 
-PREFIX = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
-PSDEM_ROOT = os.path.join(PREFIX, "lib", "Adobe-Photoshop-OpenSource-Edition", "PSDem")
+try:
+    import psdplatform as _PLAT
+    PSDEM_ROOT = _PLAT.plugin_root()
+except Exception:
+    PREFIX = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
+    PSDEM_ROOT = os.path.join(PREFIX, "lib", "Adobe-Photoshop-OpenSource-Edition", "PSDem")
 FILTER_DIR = os.path.join(PSDEM_ROOT, "site-packages")
 
 CATEGORY_ORDER = ["最近", "模糊", "扭曲", "杂色", "像素化", "渲染", "锐化", "风格化", "其它"]

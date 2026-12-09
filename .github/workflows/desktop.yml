@@ -1,0 +1,62 @@
+name: desktop-build
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: inspect
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: win64
+          - os: macos-latest
+            name: macos
+          - os: ubuntu-latest
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        shell: bash
+        run: |
+          python -m pip install -U pip pyinstaller
+          python -m pip install "psd-tools==1.10.9" pillow numpy
+          python -m pip install aggdraw scipy scikit-image || echo "optional deps skipped"
+
+      - name: Linux deps (xvfb + X tools + CJK font)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb x11-utils fonts-noto-cjk
+
+      - name: Build
+        run: python build_desktop.py
+
+      - name: Smoke test (Linux, headless)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set +e
+          xvfb-run -a -s "-screen 0 1600x1000x24" timeout 20 ./dist/PhotoForge/PhotoForge
+          code=$?
+          if [ "$code" = "124" ]; then echo "20s 内一直存活 = 正常"; exit 0; fi
+          exit $code || exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoForge-${{ matrix.name }}
+          path: |
+            inspect/dist/*.zip
+            inspect/dist/*.tar.gz
+          if-no-files-found: error

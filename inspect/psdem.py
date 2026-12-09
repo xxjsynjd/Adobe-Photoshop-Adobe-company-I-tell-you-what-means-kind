@@ -23,8 +23,12 @@ import shutil
 import sys
 import time
 
-PREFIX = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
-ROOT = os.path.join(PREFIX, "lib", "Adobe-Photoshop-OpenSource-Edition", "PSDem")
+try:
+    import psdplatform as _PLAT
+    ROOT = _PLAT.plugin_root()
+except Exception:
+    PREFIX = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
+    ROOT = os.path.join(PREFIX, "lib", "Adobe-Photoshop-OpenSource-Edition", "PSDem")
 SITE = os.path.join(ROOT, "site-packages")
 MANIFEST = os.path.join(SITE, "_psdem_manifest.json")
 

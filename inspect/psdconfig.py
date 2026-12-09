@@ -11,6 +11,7 @@
 import copy
 import json
 import os
+import sys
 import time
 
 APP_DIR_NAME = "PhotoForge"
@@ -115,7 +116,16 @@ DEFAULTS = {
 # ---------------- 路径 ----------------
 
 def app_dir():
-    return os.path.dirname(os.path.abspath(__file__))
+    exe = sys.executable if getattr(sys, "frozen", False) else __file__
+    return os.path.dirname(os.path.abspath(exe))
+
+
+def _plat():
+    try:
+        import psdplatform
+        return psdplatform
+    except Exception:
+        return None
 
 
 def prefix_dir():
@@ -136,6 +146,12 @@ def home_dir():
     p = prefix_dir()
     if p:
         return os.path.join(p, "etc", APP_DIR_NAME)
+    mod = _plat()
+    if mod is not None:
+        try:
+            return mod.config_dir(app_dir())
+        except Exception:
+            pass
     return os.path.join(app_dir(), "settings")
 
 

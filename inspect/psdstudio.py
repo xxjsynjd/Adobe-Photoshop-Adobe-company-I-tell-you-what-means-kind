@@ -34,6 +34,9 @@ import psdoptions as OPT
 import psdconfig as CFG
 import psddock as DOCK
 import importlib.util
+import psdplatform as _PLAT
+
+
 def _res_path(name):
     """源码运行用模块目录；PyInstaller 冻结后从 _MEIPASS 拿。"""
     import sys as _sys
@@ -1174,6 +1177,8 @@ class Studio(tk.Tk):
     def _workarea(self):
         """可用工作区（去掉上/下面板、任务栏的那种）。读不到就退回整屏。"""
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        if not _PLAT.has_x_tools():
+            return 0, 0, sw, sh
         try:
             out = subprocess.run(["xprop", "-root", "_NET_WORKAREA"], capture_output=True,
                                  text=True, timeout=2).stdout
@@ -1306,14 +1311,19 @@ class Studio(tk.Tk):
 
         注意类型：xfwm4 只认 property type == `_MOTIF_WM_HINTS` 的那份；xprop 只能
         写成 CARDINAL，它就不理。这里直接走 libX11 的 XChangeProperty 自己写。"""
+        if not _PLAT.has_x11_libs():
+            return
         try:
             wid = self.winfo_id()          # 必须写 client window：xfwm4 读的是它，不是外框
         except Exception:
             return
         # 实测：在 Tk 自己的进程里用 ctypes 写这份属性，xfwm4 会在处理 map 时把属性清掉；
         # 换成一个独立 python 子进程去写就稳定生效（同一个 display、同一个 window id）。
+        exe = _PLAT.python_exe()
+        if not exe:
+            return
         try:
-            subprocess.Popen([sys.executable, "-c", _MOTIF_SNIPPET, hex(wid)],
+            subprocess.Popen([exe, "-c", _MOTIF_SNIPPET, hex(wid)],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env=dict(os.environ,
                                       DISPLAY=os.environ.get("DISPLAY", ":0")))
@@ -1868,6 +1878,17 @@ def main():
             continue
         files.append(a)
     app = Studio()
+    try:
+        import tkinter.font as _tkfont
+        _fam = _PLAT.ui_family(app)
+        if _fam and _fam != "TkDefaultFont":
+            for _name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+                try:
+                    _tkfont.nametofont(_name).configure(family=_fam)
+                except Exception:
+                    pass
+    except Exception:
+        pass
     _install_dialog_layer(app)       # 必须在建主窗之后：patch 生效于其后创建的所有对话框
     if theme:
         try:
