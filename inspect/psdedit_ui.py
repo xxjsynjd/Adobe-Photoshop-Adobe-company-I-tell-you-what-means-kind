@@ -66,7 +66,8 @@ def _live_below_img(tab):
     try:
         vis = layer.is_visible()
         layer.visible = False
-        tab._live_below = LAY.render(tab.psd, tab.styles).convert("RGBA")
+        tab._live_below = LAY.render(tab.psd, tab.styles,
+                                     masks=getattr(tab, "masks", None)).convert("RGBA")
     finally:
         try:
             layer.visible = vis
@@ -267,6 +268,7 @@ def select_layer(tab, layer):
 
 
 def after_edit(tab, layer=None, structural=False, note=""):
+    tab._pix_gen = getattr(tab, "_pix_gen", 0) + 1     # 缩略图缓存失效
     tab.mark_dirty()
     tab.refresh()                      # 编辑后图层对象可能被替换，树必须重建
     if layer is not None and select_layer(tab, layer):
@@ -1507,7 +1509,7 @@ def set_tool(tab, tool):
 def _sample_color(tab, dx, dy):
     """吸管：从当前合成结果取色。"""
     try:
-        im = LAY.render(tab.psd, tab.styles)
+        im = LAY.render(tab.psd, tab.styles, masks=getattr(tab, "masks", None))
         x, y = int(dx), int(dy)
         if 0 <= x < im.width and 0 <= y < im.height:
             px = im.getpixel((x, y))
@@ -1671,6 +1673,23 @@ def on_press(tab, event):
         return
     if kind in ("brush", "stamp", "eraser"):
         tid0 = (getattr(tab, "tool_def", None) or {}).get("id", "")
+        if getattr(tab, "mask_edit", None) is not None:
+            import psdmask as _MK
+            m = (getattr(tab, "masks", None) or {}).get(tab.mask_edit)
+            if m is None:
+                tab.studio.status("蒙版已被删除，已退出编辑")
+                tab.mask_edit = None
+            else:
+                try:
+                    import psdhistory as _H
+                    import time as _t
+                    tab._op_t0 = _t.perf_counter()
+                    _H.push(tab, "蒙版涂抹")
+                except Exception:
+                    push_undo(tab)
+                tab.paint_points = [(dx, dy)]
+                tab.paint_layer = getattr(tab, "mask_edit_layer", None)
+                return
         if kind == "stamp" and tid0 == "clone-stamp" and (event.state & 0x0001):
             tab.clone_src = (dx, dy)
             tab.clone_off = None            # 重新取样 → 下一笔重新对齐
@@ -1994,6 +2013,40 @@ def on_release(tab, event):
         redraw_selection(tab)
         tab.studio.status(f"{shape}选区 {box[0]},{box[1]} → {box[2]},{box[3]}  "
                           f"{box[2]-box[0]}×{box[3]-box[1]}")
+        return
+
+    if getattr(tab, "mask_edit", None) is not None and getattr(tab, "paint_points", None):
+        import psdmask as _MK
+        points = tab.paint_points
+        tab.paint_points = None
+        tab.paint_layer = None
+        tab.canvas.delete("stroke")
+        m = (getattr(tab, "masks", None) or {}).get(tab.mask_edit)
+        if m is None:
+            tab.mask_edit = None
+            tab.studio.status("蒙版已不存在，已退出编辑")
+            tab.refresh()
+            return
+        brush = tab.studio.current_brush()
+        # PS 语义：在蒙版上涂黑=隐藏，涂白=显示；按前景色明度决定落哪一头
+        if kind == "eraser":
+            value = 255
+        else:
+            fg = current_color(tab.studio, "fg")
+            value = 255 if (0.299 * fg[0] + 0.587 * fg[1] + 0.114 * fg[2]) >= 128 else 0
+        _MK.paint(tab, m, points, brush, value, canvas_sel=canvas_sel_of(tab))
+        tab._pix_gen = getattr(tab, "_pix_gen", 0) + 1
+        tab.mark_dirty()
+        try:                                  # 面板里那一小格缩略图立刻跟上
+            tab.panel.refresh_mask_cell(tab.mask_edit)
+        except Exception:
+            pass
+        try:
+            tab.load_source(None)
+        except Exception:
+            tab.refresh()
+        tab.studio.status(f"蒙版{'擦回显示（白）' if value else '涂抹隐藏（黑）'}  {len(points)} 点"
+                          f"  {m.kind}")
         return
 
     if getattr(tab, "paint_points", None):

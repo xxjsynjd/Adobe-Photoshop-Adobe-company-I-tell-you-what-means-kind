@@ -1,32 +1,87 @@
 #!/usr/bin/env python3
-"""psdlayerpanel —— Photoshop 风格图层面板
+"""psdlayerpanel —— Photoshop 风格图层面板（表格版）
 
-把原来藏在菜单/对话框里的开关全部摆到面板上：
-  · 每行一个可见性复选框（眼睛）
-  · 顶部锁定条：像素 / 位置 / 全部
-  · 底部常驻：不透明度滑块 + 混合模式下拉
-  · 组可折叠，行内显示 31% / 正片 / fx / 锁像素 等属性
-对外接口与 ttk.Treeview 对齐（selection / selection_set / get_children / see / delete），
-老代码（psdedit_ui、psdlayers_ui）不用改。
+改成一张真正的表格，每行 7 个格子，和 PS 的行结构一致：
+
+    缩进 │ 三角 │ 眼睛 │ 链条 │ 图层缩略图 │ 蒙版缩略图 │ 名称 │ 属性
+
+  · 图层缩略图：layer.topil() 缩到 30×24，衬棋盘格（组用 composite）
+  · 蒙版缩略图：这一格就是「蒙版」入口。空的是虚线框 + ＋，
+    双击任何一行的那一格 → 打开蒙版选择对话框（选类型、羽化、密度、链接、进编辑）
+  · 链条格子：有蒙版时点一下就是「链接/取消链接」；没蒙版时是留白
+  · 顶部锁定条、底部不透明度滑块 + 混合模式保持原样
+对外接口仍与 ttk.Treeview 对齐（selection / selection_set / get_children / see / delete）。
 """
 import tkinter as tk
 from tkinter import ttk
 
+from PIL import Image
+
+try:
+    from PIL import ImageTk
+except Exception:                       # 无 Tk 支持的 Pillow：缩略图退化成色块
+    ImageTk = None
+
 import psdlayers as L
 
-ROW_H = 25
+ROW_H = 46
+CELL_W = 34
 SEL_BG = "#3a6ea5"
 LOCK_KINDS = ("像素", "位置", "全部")
 
 
+def _checker(w, h, step=6):
+    im = Image.new("RGB", (w, h), "#ffffff")
+    px = im.load()
+    for y in range(h):
+        for x in range(w):
+            if ((x // step) + (y // step)) % 2:
+                px[x, y] = (204, 204, 204)
+    return im
+
+
+_CHECKER_CACHE = {}
+
+
+def _checker_bg(w, h):
+    key = (w, h)
+    if key not in _CHECKER_CACHE:
+        _CHECKER_CACHE[key] = _checker(w, h)
+    return _CHECKER_CACHE[key]
+
+
+def _cell(master, w=CELL_W, h=CELL_W, border="#cfcfcf", thick=1, bg="#ffffff"):
+    """固定像素尺寸的格子：外层 Frame 控尺寸，内层 Label 放图或字。"""
+    box = tk.Frame(master, width=w, height=h, bg=bg, highlightthickness=thick,
+                   highlightbackground=border, bd=0)
+    box.pack_propagate(False)
+    lab = tk.Label(box, bg=bg, bd=0, highlightthickness=0)
+    lab.pack(fill="both", expand=True)
+    return box, lab
+
+
+def _photo_for(img, w, h):
+    """把 PIL 图缩进 w×h 的棋盘格子里，返回 PhotoImage（失败返回 None）。"""
+    if ImageTk is None or img is None:
+        return None
+    try:
+        im = img.convert("RGBA")
+        im.thumbnail((w, h), Image.LANCZOS)
+        bg = _checker_bg(w, h).copy()
+        bg.paste(im, ((w - im.width) // 2, (h - im.height) // 2), im)
+        return ImageTk.PhotoImage(bg)
+    except Exception:
+        return None
+
+
 class LayerPanel(ttk.Frame):
-    def __init__(self, master, tab, width=320):
+    def __init__(self, master, tab, width=340):
         super().__init__(master, width=width)
         self.tab = tab
         self.nodes = {}          # iid -> layer
         self.collapsed = set()   # 折叠的组 iid
         self._sel = None
-        self._rows = {}          # iid -> (row, name_lbl, meta_lbl, chk)
+        self._rows = {}          # iid -> dict(row, name, meta, chk, lthumb, mthumb, chain, maskcell)
         self._order = []
         self._build_bar()
         self._build_list()
@@ -47,12 +102,12 @@ class LayerPanel(ttk.Frame):
             cb.pack(side="left", padx=(6, 0))
             self.lock_chks[k] = cb
 
-    # ---------------- 中部：图层行 ----------------
+    # ---------------- 中部：图层表格 ----------------
     def _build_list(self):
         wrap = ttk.Frame(self)
         wrap.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         self.canvas = tk.Canvas(wrap, bg="#ffffff", highlightthickness=1,
-                                highlightbackground="#9a9a9a", width=300, height=260)
+                                highlightbackground="#9a9a9a", width=320, height=260)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -88,7 +143,6 @@ class LayerPanel(ttk.Frame):
 
     # ---------------- 重建 ----------------
     def collapse_all(self):
-        """右键菜单用：把所有图层组折起来。"""
         for iid, layer in self.nodes.items():
             if layer is not None and getattr(layer, "is_group", lambda: False)():
                 self.collapsed.add(iid)
@@ -105,12 +159,16 @@ class LayerPanel(ttk.Frame):
         nodes["__doc__"] = None
 
         def walk(layers, prefix, depth):
-            for i in reversed(range(len(layers))):     # 上层显示在上
+            for i in reversed(range(len(layers))):
                 layer = layers[i]
                 p = prefix + (i,)
                 iid = f"L{id(layer)}"
                 badges, name, meta = L.describe_parts(layer, styles.get(p), locks.get(p))
-                self._add_row(iid, layer, name, " ".join(badges + meta), depth)
+                mask = (getattr(self.tab, "masks", None) or {}).get(p)
+                if mask is not None:
+                    badges = list(badges) + ([mask.label()] if mask.kind == "剪贴蒙版" else [])
+                self._add_row(iid, layer, name, " ".join(badges + meta), depth,
+                              path=p, mask=mask)
                 nodes[iid] = layer
                 self._rows_path[iid] = p
                 if layer.is_group() and iid not in self.collapsed:
@@ -121,7 +179,7 @@ class LayerPanel(ttk.Frame):
             self.select(prev)
         else:
             keep = None
-            if getattr(self, "_sel_path", None) is not None:      # 图层对象换了（id 变了），按路径找回
+            if getattr(self, "_sel_path", None) is not None:
                 for iid, pth in self._rows_path.items():
                     if pth == self._sel_path:
                         keep = iid
@@ -132,12 +190,128 @@ class LayerPanel(ttk.Frame):
                 self._sel = None
                 self._sync_controls(None)
 
-    def _add_row(self, iid, layer, name, meta, depth):
+    # ---- 缩略图 ----
+    def _layer_photo(self, layer):
+        if layer is None:
+            return None
+        tab = self.tab
+        gen = getattr(tab, "_pix_gen", 0)
+        cache = tab.__dict__.setdefault("_thumb_cache", {})
+        key = ("L", id(layer), gen)
+        if key in cache:
+            return cache[key]
+        try:
+            img = layer.composite() if layer.is_group() else layer.topil()
+        except Exception:
+            img = None
+        ph = _photo_for(img, CELL_W, CELL_W)
+        if len(cache) > 240:
+            cache.clear()
+        cache[key] = ph
+        return ph
+
+    def _doc_photo(self):
+        """「全图（合成）」行的缩略图用画布当前的合成图。"""
+        tab = self.tab
+        img = getattr(tab, "img", None)
+        if img is None:
+            return None
+        cache = tab.__dict__.setdefault("_thumb_cache", {})
+        key = ("D", id(img), img.size)
+        if key in cache:
+            return cache[key]
+        ph = _photo_for(img, CELL_W, CELL_W)
+        cache[key] = ph
+        return ph
+
+    def _mask_photo(self, mask):
+        if mask is None:
+            return None
+        tab = self.tab
+        cache = tab.__dict__.setdefault("_thumb_cache", {})
+        key = ("M", id(mask), mask.ver)
+        if key in cache:
+            return cache[key]
+        ph = None
+        if mask.kind != "剪贴蒙版":
+            try:
+                ph = _photo_for(mask.thumb(CELL_W, CELL_W), CELL_W, CELL_W)
+            except Exception:
+                ph = None
+        if len(cache) > 240:
+            cache.clear()
+        cache[key] = ph
+        return ph
+
+    # ---- 链条小图 ----
+    def _chain_cell(self, row, mask):
+        cv = tk.Canvas(row, width=16, height=ROW_H, bg="#ffffff", highlightthickness=0)
+        if mask is not None and mask.kind != "剪贴蒙版":
+            ink = "#1f6fb8" if mask.linked else "#9a9a9a"
+            cv.create_oval(2, 9, 8, 16, outline=ink, width=1)
+            cv.create_oval(7, 9, 13, 16, outline=ink, width=1)
+            cv.bind("<Button-1>", lambda e: self.on_link(mask))
+            cv.configure(cursor="hand2")
+        return cv
+
+    def refresh_mask_cell(self, path):
+        """只重画某一层的蒙版缩略图（涂蒙版时用，别整表重建）。"""
+        for iid, pth in getattr(self, "_rows_path", {}).items():
+            if pth != path:
+                continue
+            cell = (self._rows.get(iid) or {}).get("mthumb")
+            lab = getattr(cell, "label", None)
+            if lab is None:
+                return
+            m = (getattr(self.tab, "masks", None) or {}).get(path)
+            ph = self._mask_photo(m)
+            try:
+                if ph is not None:
+                    lab.configure(image=ph)
+                    lab.image = ph
+                else:
+                    lab.configure(image="")
+            except Exception:
+                pass
+            return
+
+    # ---- 蒙版格子 ----
+    def _mask_cell(self, row, layer, mask, path):
+        editing = (getattr(self.tab, "mask_edit", None) is not None
+                   and path is not None
+                   and getattr(self.tab, "mask_edit", None) == path)
+        border = "#2f7fd0" if editing else "#cfcfcf"
+        thick = 2 if editing else 1
+        if layer is None:                     # 合成行没有蒙版，画个无边框的空白格占位
+            border, thick = "#ffffff", 0
+        cell, lab = _cell(row, CELL_W, CELL_W, border=border, thick=thick)
+        lab.configure(cursor="hand2")
+        ph = self._mask_photo(mask)
+        if ph is not None:
+            lab.configure(image=ph)
+            lab.image = ph
+        elif mask is not None and mask.kind == "剪贴蒙版":
+            lab.configure(text="⤓", fg="#1f6fb8")
+        elif mask is not None:
+            lab.configure(text="▧", fg="#7a7a7a")
+        elif layer is None:
+            lab.configure(text=" ", fg="#c9c9c9")
+        else:
+            lab.configure(text="＋", fg="#c9c9c9")
+        cell.label = lab
+        if layer is not None and path is not None:
+            for w in (cell, lab):
+                w.bind("<Button-1>", lambda e: (self.select(f"L{id(layer)}"), "break")[1])
+                w.bind("<Double-1>", lambda e: (self.open_mask(layer), "break")[1])
+                w.bind("<Button-3>", lambda e: self.mask_menu(e, layer, mask))
+        return cell
+
+    def _add_row(self, iid, layer, name, meta, depth, path=None, mask=None):
         row = tk.Frame(self.inner, bg="#ffffff", height=ROW_H)
         row.pack(fill="x")
         row.pack_propagate(False)
-        row.grid_columnconfigure(3, weight=1)
-        self._rows[iid] = [row, None, None, None]
+        row.grid_columnconfigure(6, weight=1)
+        self._rows[iid] = {}
         self._order.append(iid)
 
         tk.Frame(row, width=depth * 12, bg="#ffffff").grid(row=0, column=0, sticky="ns")
@@ -150,27 +324,40 @@ class LayerPanel(ttk.Frame):
         else:
             tk.Label(row, text=" ", bg="#ffffff", width=1).grid(row=0, column=1)
 
-        chk = None
-        if layer is not None:
-            var = tk.BooleanVar(value=layer.is_visible())
-            chk = tk.Checkbutton(row, variable=var, bg="#ffffff", activebackground="#ffffff",
-                                 bd=0, highlightthickness=0, padx=0, pady=0, cursor="hand2",
-                                 command=lambda l=layer, v=var: self.on_visible(l, v))
-            chk.grid(row=0, column=2, sticky="w")
-            chk.var = var
+        var = tk.BooleanVar(value=bool(layer.is_visible()) if layer is not None else False)
+        chk = tk.Checkbutton(row, variable=var, bg="#ffffff", activebackground="#ffffff",
+                             bd=0, highlightthickness=0, padx=0, pady=0, cursor="hand2",
+                             state=("normal" if layer is not None else "disabled"),
+                             command=(lambda l=layer, v=var: self.on_visible(l, v)) if layer is not None else None)
+        chk.grid(row=0, column=2, sticky="w")
+        chk.var = var                      # 合成行也放一个等宽复选框，保证各列对齐
+
+        chain = self._chain_cell(row, mask)
+        chain.grid(row=0, column=3, sticky="w")
+
+        lthumb, lhole = _cell(row, CELL_W, CELL_W, border="#b9b9b9")
+        lph = self._layer_photo(layer) if layer is not None else self._doc_photo()
+        if lph is not None:
+            lhole.configure(image=lph)
+            lhole.image = lph
         else:
-            tk.Label(row, text=" ", bg="#ffffff", width=1).grid(row=0, column=2)
+            lhole.configure(text="" if layer is None else "▣", fg="#8a8a8a")
+        lthumb.label = lhole
+        lthumb.grid(row=0, column=4, padx=(2, 3))
+
+        maskcell = self._mask_cell(row, layer, mask, path)
+        maskcell.grid(row=0, column=5, padx=(0, 4))
 
         name_lbl = tk.Label(row, text=name, bg="#ffffff", anchor="w", fg="#1b1b1b")
-        name_lbl.grid(row=0, column=3, sticky="we", padx=(2, 2))
+        name_lbl.grid(row=0, column=6, sticky="we", padx=(2, 2))
         meta_lbl = tk.Label(row, text=meta, bg="#ffffff", fg="#666666", anchor="e")
-        meta_lbl.grid(row=0, column=4, sticky="e", padx=(0, 4))
+        meta_lbl.grid(row=0, column=7, sticky="e", padx=(0, 4))
 
-        self._rows[iid][1] = name_lbl
-        self._rows[iid][2] = meta_lbl
-        self._rows[iid][3] = chk
+        r = self._rows[iid]
+        r.update({"row": row, "name": name_lbl, "meta": meta_lbl, "chk": chk,
+                  "lthumb": lthumb, "mthumb": maskcell, "chain": chain, "mask": mask})
 
-        for w in (row, name_lbl, meta_lbl):
+        for w in (row, name_lbl, meta_lbl, lthumb):
             w.bind("<Button-1>", lambda e, i=iid: self.select(i))
             w.bind("<Double-1>", lambda e: self.tab.on_double())
 
@@ -178,20 +365,33 @@ class LayerPanel(ttk.Frame):
     def select(self, iid):
         self._sel = iid
         self._sel_path = getattr(self, "_rows_path", {}).get(iid)
-        for k, (row, nm, mt, chk) in self._rows.items():
+        for k, r in self._rows.items():
             on = (k == iid)
             bg = SEL_BG if on else "#ffffff"
             fg = "#ffffff" if on else "#1b1b1b"
             mtfg = "#dfe6f0" if on else "#666666"
-            row.configure(bg=bg)
-            nm.configure(bg=bg, fg=fg)
-            mt.configure(bg=bg, fg=mtfg)
+            for key in ("row", "name", "meta", "lthumb", "chain", "mthumb"):
+                w = r.get(key)
+                if w is None:
+                    continue
+                try:
+                    w.configure(bg=bg)
+                except Exception:
+                    pass
+                lab = getattr(w, "label", None)
+                if lab is not None:
+                    try:
+                        lab.configure(bg=bg)
+                    except Exception:
+                        pass
+            r["name"].configure(fg=fg)
+            r["meta"].configure(fg=mtfg)
+            chk = r.get("chk")
             if chk is not None:
                 chk.configure(bg=bg, activebackground=bg)
                 for child in chk.winfo_children():
                     child.configure(bg=bg) if "bg" in child.keys() else None
         self._sync_controls(self.nodes.get(iid))
-        # 移动工具的变换控件要跟着新图层重算包围盒
         tab = getattr(self, "tab", None)
         if tab is not None:
             try:
@@ -213,8 +413,7 @@ class LayerPanel(ttk.Frame):
             self.lock_vars[k].set(k in locks)
         self._syncing = False
         usable = layer is not None
-        st = "normal" if usable else "normal"
-        self.op_scale.configure(state=st)
+        self.op_scale.configure(state="normal")
         self.blend_box.configure(state="readonly" if usable else "disabled")
         if layer is not None:
             op = int(getattr(layer, "opacity", 255))
@@ -248,6 +447,13 @@ class LayerPanel(ttk.Frame):
         self.tab.refresh()
         self.tab.studio.status(f"「{layer.name}」{'显示' if layer.is_visible() else '隐藏'}")
 
+    def on_link(self, mask):
+        mask.linked = not mask.linked
+        self.tab.mark_dirty()
+        self.tab.refresh()
+        self.tab.studio.status(
+            f"蒙版{'已链接到图层（跟图层一起动）' if mask.linked else '已取消链接（图层动、蒙版不动）'}")
+
     def on_lock(self, kind):
         if getattr(self, "_syncing", False):
             return
@@ -274,6 +480,18 @@ class LayerPanel(ttk.Frame):
         self.tab.refresh()
         self.tab.studio.status(
             f"「{layer.name}」锁定 → {('/'.join(sorted(cur)) if cur else '无')}")
+
+    # ---- 蒙版入口 ----
+    def open_mask(self, layer):
+        try:
+            import psdlayers_ui as LUI
+            LUI.open_mask_dialog(self.tab, layer)
+        except Exception as e:
+            self.tab.studio.status(f"打开蒙版对话框失败：{type(e).__name__}: {e}")
+
+    def mask_menu(self, event, layer, mask):
+        import psdlayers_ui as LUI
+        LUI.mask_context_menu(self.tab, layer, event)
 
     def _on_op_drag(self, _=None):
         self.op_lbl.configure(text=f"{self.op_var.get():.0f}%")
@@ -330,7 +548,7 @@ class LayerPanel(ttk.Frame):
         return list(self._order)
 
     def see(self, iid):
-        row = self._rows.get(iid, [None])[0]
+        row = self._rows.get(iid, {}).get("row")
         if row is None:
             return
         total = max(self.inner.winfo_height(), 1)
@@ -338,5 +556,4 @@ class LayerPanel(ttk.Frame):
         self.canvas.yview_moveto(max(0.0, (y - ROW_H * 3) / total))
 
     def delete(self, *a):
-        """保留接口：真正的重建走 rebuild()。"""
         pass

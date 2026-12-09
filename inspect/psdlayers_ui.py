@@ -164,7 +164,7 @@ def merge_down(tab):
 def merge_visible(tab):
     from psd_tools.api.layers import PixelLayer
     import psdedit as E
-    comp = L.render(tab.psd, tab.styles)
+    comp = L.render(tab.psd, tab.styles, masks=getattr(tab, "masks", None))
     new = PixelLayer.frompil(comp, tab.psd, "tmp")
     new.name = "合并可见"
     for lay in list(tab.psd):
@@ -522,6 +522,355 @@ def open_props(tab):
     after_layer_change(tab, f"已更新「{lay.name}」属性")
 
 
+
+# ---------- 蒙版 ----------
+
+import numpy as np
+
+try:
+    import psdmask as MK
+except Exception:                       # 老环境没有这个模块时不要连累整个面板
+    MK = None
+
+CHOICES = [
+    ("none", "无（删除现有蒙版）", "把这一层的蒙版摘掉，像素不受影响"),
+    ("reveal", "图层蒙版 · 显示全部", "整块白色＝全显示，之后用黑笔往里抠"),
+    ("hide", "图层蒙版 · 隐藏全部", "整块黑色＝全隐藏，之后用白笔画出来"),
+    ("sel", "图层蒙版 · 从选区", "选区之内显示、之外隐藏（可勾反相）"),
+    ("alpha", "图层蒙版 · 从图层透明度", "按这一层自己的 alpha 生成蒙版"),
+    ("vector", "矢量蒙版 · 按当前路径", "把钢笔/自由钢笔当前那条路径栅格化成蒙版"),
+    ("clip", "剪贴蒙版", "只显示在下方图层有像素的地方"),
+]
+
+
+def _bump(tab):
+    tab._pix_gen = getattr(tab, "_pix_gen", 0) + 1
+
+
+def _hist(tab, label):
+    """蒙版类操作也进撤销栈（状态在下一个动作/撤销时落盘）。"""
+    try:
+        import psdhistory as _H
+        _H.push(tab, label)
+    except Exception:
+        pass
+
+
+def mask_of(tab, layer):
+    if MK is None:
+        return None
+    return MK.of_layer(tab, layer) if layer is not None else None
+
+
+def _sel_available(tab):
+    return bool(getattr(tab, "selarr", None) is not None or getattr(tab, "sel", None))
+
+
+def _path_available(tab):
+    try:
+        import psdtoolkit as TK
+        paths = TK._paths(tab)
+        idx = getattr(tab, "_path_sel", None)
+        if idx is None:
+            idx = TK._st(tab).get("pen_cur")
+        if paths and idx is not None and 0 <= idx < len(paths):
+            return len(paths[idx].get("anchors") or []) >= 3
+    except Exception:
+        pass
+    return False
+
+
+class MaskDialog(tk.Toplevel):
+    """蒙版选择/属性对话框：选一类蒙版、调参数、确定后直接进蒙版编辑模式。"""
+
+    def __init__(self, tab, layer):
+        super().__init__(tab)
+        self.title("蒙版")
+        self.tab = tab
+        self.layer = layer
+        self.result = None
+        self.enter = True
+        cur = mask_of(tab, layer)
+
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+
+        ttk.Label(f, text=f"图层：{getattr(layer, 'name', '—')}",
+                  foreground="#333333").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+
+        f.columnconfigure(1, weight=1)
+        ttk.Label(f, text="蒙版类型").grid(row=1, column=0, sticky="nw", pady=(2, 0))
+        box = ttk.Frame(f)
+        box.grid(row=1, column=1, sticky="we", padx=(8, 0))
+        self.kind_var = tk.StringVar(value=(cur.kind if cur is not None and cur.kind in
+                                            [MK.KIND_BITMAP, MK.KIND_VECTOR, MK.KIND_CLIP]
+                                            else "none"))
+        self._radios = {}
+        for key, label, desc in CHOICES:
+            rb = ttk.Radiobutton(box, text=label, value=key, variable=self.kind_var,
+                                 command=self._sync_desc)
+            rb.pack(anchor="w")
+            self._radios[key] = rb
+            state = "normal"
+            if key == "none" and cur is None:
+                rb.configure(state="disabled")
+            if key == "sel" and not _sel_available(tab):
+                rb.configure(state="disabled")
+            if key == "vector" and not _path_available(tab):
+                rb.configure(state="disabled")
+            if key == "alpha":
+                try:
+                    if getattr(layer, "width", 0) == 0:
+                        rb.configure(state="disabled")
+                except Exception:
+                    pass
+        self.desc = ttk.Label(f, text="", foreground="#555555", wraplength=290,
+                              justify="left", anchor="w")
+        self.desc.grid(row=2, column=1, sticky="we", padx=(8, 0), pady=(4, 8))
+
+        opts = ttk.LabelFrame(f, text="参数", padding=8)
+        opts.grid(row=3, column=0, columnspan=2, sticky="we", pady=(4, 0))
+        opts.columnconfigure(1, weight=1)
+
+        self.v_inv = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opts, text="反相（黑白对调）", variable=self.v_inv).grid(row=0, column=0, columnspan=2, sticky="w")
+
+        self.v_feather = tk.IntVar(value=int(cur.feather) if cur else 0)
+        ttk.Label(opts, text="羽化 px").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        e1 = ttk.Spinbox(opts, from_=0, to=250, textvariable=self.v_feather, width=8)
+        e1.grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
+
+        self.v_density = tk.IntVar(value=int(cur.density) if cur else 100)
+        ttk.Label(opts, text="密度 %").grid(row=2, column=0, sticky="w", pady=(2, 0))
+        ttk.Spinbox(opts, from_=0, to=100, textvariable=self.v_density, width=8).grid(
+            row=2, column=1, sticky="w", padx=(6, 0), pady=(2, 0))
+
+        self.v_link = tk.BooleanVar(value=bool(cur.linked) if cur else True)
+        ttk.Checkbutton(opts, text="链接蒙版（取消链接后图层动、蒙版不动）",
+                        variable=self.v_link).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        btns = ttk.Frame(f)
+        btns.grid(row=4, column=0, columnspan=2, sticky="we", pady=(10, 0))
+        ttk.Button(btns, text="取消", command=self.destroy).pack(side="right", padx=3)
+        ttk.Button(btns, text="确定（进入蒙版编辑）", command=lambda: self.ok(True)).pack(side="right")
+        ttk.Button(btns, text="仅应用", command=lambda: self.ok(False)).pack(side="right", padx=(0, 3))
+        if cur is not None:
+            ttk.Button(btns, text="删除蒙版", command=self.delete).pack(side="left")
+
+        self._sync_desc()
+        polish(self)
+        try:
+            self.minsize(372, 0)
+        except Exception:
+            pass
+
+    def _sync_desc(self):
+        key = self.kind_var.get()
+        for k, _lbl, desc in CHOICES:
+            if k == key:
+                self.desc.configure(text="说明：" + desc)
+                break
+
+    def delete(self):
+        self.result = dict(choice="none", enter=False)
+        self.destroy()
+
+    def ok(self, enter):
+        key = self.kind_var.get()
+        if key in ("sel",) and not _sel_available(self.tab):
+            messagebox.showwarning("没有选区", "先在画布上做一个选区，再用「从选区」生成蒙版。", parent=self)
+            return
+        if key == "vector" and not _path_available(self.tab):
+            messagebox.showwarning("没有路径", "先用钢笔或自由钢笔勾一条闭合路径（至少 3 个点）。", parent=self)
+            return
+        self.result = dict(choice=key, invert=bool(self.v_inv.get()),
+                           feather=int(self.v_feather.get()),
+                           density=int(self.v_density.get()),
+                           linked=bool(self.v_link.get()), enter=bool(enter))
+        self.destroy()
+
+
+def apply_mask_choice(tab, layer, res):
+    """把对话框的选择落到 tab.masks；返回 (蒙版或 None, 说明文字)。"""
+    choice = res["choice"]
+    _hist(tab, "蒙版" if choice != "none" else "删除蒙版")
+    if choice == "none":
+        MK.drop(tab, layer)
+        return None, "已删除蒙版"
+
+    f, dk, link = res["feather"], res["density"], res["linked"]
+    if choice == "clip":
+        m = MK.Mask(MK.KIND_CLIP, None, True, link, dk, f, "剪贴")
+        m.touch()
+        MK.put(tab, layer, m)
+        return m, "剪贴蒙版（只显示在下方图层像素处）"
+
+    if choice == "reveal":
+        arr = MK.filled(tab.psd, 255)
+        src = "显示全部"
+    elif choice == "hide":
+        arr = MK.filled(tab.psd, 0)
+        src = "隐藏全部"
+    elif choice == "sel":
+        arr = MK.from_selection(tab)
+        if arr is None:
+            return None, "没有可用选区"
+        src = "选区"
+    elif choice == "alpha":
+        arr = MK.from_layer_alpha(tab.psd, layer)
+        if arr is None:
+            return None, "该图层没有可用于生成蒙版的像素"
+        src = "图层透明度"
+    elif choice == "vector":
+        arr = MK.from_path(tab)
+        if arr is None:
+            return None, "当前路径无法栅格化"
+        src = "路径"
+    else:
+        return None, "未知的蒙版类型"
+
+    if res.get("invert"):
+        arr = MK.invert(arr)
+        src += "·反相"
+    kind = MK.KIND_VECTOR if choice == "vector" else MK.KIND_BITMAP
+    m = MK.Mask(kind, arr, True, link, dk, f, src)
+    m.touch()
+    MK.put(tab, layer, m)
+    return m, m.label()
+
+
+def open_mask_dialog(tab, layer=None):
+    layer = layer if layer is not None else active_layer(tab)
+    if layer is None:
+        tab.studio.status("请先选中一个图层（组暂不支持蒙版）")
+        return
+    if MK is None:
+        tab.studio.status("蒙版模块没装好（psdmask.py 缺失）")
+        return
+    if not guard(tab, layer):
+        return
+    dlg = MaskDialog(tab, layer)
+    polish(dlg)
+    tab.wait_window(dlg)
+    if not dlg.result:
+        return
+    m, note = apply_mask_choice(tab, layer, dlg.result)
+    _bump(tab)
+    after_layer_change(tab, f"「{layer.name}」蒙版：{note}")
+    if m is not None and dlg.result.get("enter") and m.kind != MK.KIND_CLIP:
+        enter_mask_edit(tab, layer)
+
+
+def enter_mask_edit(tab, layer=None):
+    """进入蒙版编辑模式：画布上被遮住的区域铺红色，画笔按前景色明度写黑/白。"""
+    if MK is None:
+        return
+    layer = layer if layer is not None else active_layer(tab)
+    if layer is None:
+        tab.studio.status("请先选中带蒙版的图层")
+        return
+    p = MK.path_of(tab, layer)
+    m = MK.by_path(tab, p) if p is not None else None
+    if m is None:
+        tab.studio.status("这一层还没有蒙版，先双击蒙版格子建一个")
+        return
+    if m.kind == MK.KIND_CLIP:
+        tab.studio.status("剪贴蒙版没有可涂的灰度，直接改下方图层的形状即可")
+        return
+    tab.mask_edit = p
+    tab.mask_edit_layer = layer
+    try:                                # 进蒙版编辑时切到画笔，光标直接能涂
+        import psdedit_ui as EDU
+        if (getattr(tab, "tool_def", None) or {}).get("kind") != "brush":
+            tb = getattr(tab.studio, "toolbox", None)
+            if tb is not None and hasattr(tb, "select_by_id"):
+                tb.select_by_id("brush")          # 工具箱按钮也跟着亮起来
+            else:
+                import psdtoolbox as TB
+                for entry in getattr(TB, "TOOLS", []) or []:
+                    group = entry if isinstance(entry, (list, tuple)) else [entry]
+                    for tool in group:
+                        if isinstance(tool, dict) and tool.get("kind") == "brush":
+                            EDU.set_tool(tab, tool)
+                            break
+    except Exception:
+        pass
+    tab.refresh()
+    tab.studio.status(f"蒙版编辑：正在编辑「{layer.name}」的{m.kind} · 画笔涂黑=隐藏、涂白=显示（Esc 退出）")
+
+
+def exit_mask_edit(tab, note=""):
+    if getattr(tab, "mask_edit", None) is None:
+        return False
+    tab.mask_edit = None
+    tab.mask_edit_layer = None
+    tab.paint_points = None
+    try:
+        tab.canvas.delete("stroke")
+    except Exception:
+        pass
+    tab.refresh()
+    if note:
+        tab.studio.status(note)
+    return True
+
+
+def toggle_mask_enabled(tab, layer=None):
+    layer = layer if layer is not None else active_layer(tab)
+    m = mask_of(tab, layer) if layer is not None else None
+    if m is None:
+        tab.studio.status("这一层没有蒙版")
+        return
+    _hist(tab, "停用/启用蒙版")
+    m.enabled = not m.enabled
+    _bump(tab)
+    after_layer_change(tab, f"蒙版{'已启用' if m.enabled else '已停用（Shift+点击蒙版格子同效）'}")
+
+
+def invert_mask(tab, layer=None):
+    layer = layer if layer is not None else active_layer(tab)
+    m = mask_of(tab, layer) if layer is not None else None
+    if m is None or m.arr is None:
+        tab.studio.status("这一层没有可反相的蒙版像素")
+        return
+    _hist(tab, "反相蒙版")
+    m.arr = MK.invert(m.arr)
+    m.touch()
+    _bump(tab)
+    after_layer_change(tab, "蒙版已反相")
+
+
+def remove_mask(tab, layer=None):
+    layer = layer if layer is not None else active_layer(tab)
+    if layer is None:
+        return
+    if mask_of(tab, layer) is None:
+        tab.studio.status("这一层没有蒙版")
+        return
+    _hist(tab, "删除蒙版")
+    exit_mask_edit(tab)
+    MK.drop(tab, layer)
+    _bump(tab)
+    after_layer_change(tab, f"已删除「{layer.name}」的蒙版")
+
+
+def mask_context_menu(tab, layer, event):
+    m = mask_of(tab, layer)
+    menu = tk.Menu(tab, tearoff=0)
+    menu.add_command(label="蒙版选择对话框…", command=lambda: open_mask_dialog(tab, layer))
+    if m is not None:
+        menu.add_command(label="进入蒙版编辑", command=lambda: enter_mask_edit(tab, layer))
+        menu.add_command(label="退出蒙版编辑", command=lambda: exit_mask_edit(tab, "已退出蒙版编辑"))
+        menu.add_command(label="停用/启用蒙版", command=lambda: toggle_mask_enabled(tab, layer))
+        menu.add_command(label="反相蒙版", command=lambda: invert_mask(tab, layer))
+        menu.add_separator()
+        menu.add_command(label="删除蒙版", command=lambda: remove_mask(tab, layer))
+    try:
+        menu.tk_popup(event.x_root, event.y_root)
+    finally:
+        menu.grab_release()
+
+
 # ---------- 菜单 ----------
 
 def build_layer_menu(studio, bar):
@@ -563,6 +912,16 @@ def build_layer_menu(studio, bar):
     vis.add_command(label="隐藏全部图层", command=lambda: with_tab(studio, lambda t: set_all_visible(t, False)))
     m.add_cascade(label="图层可见性", menu=vis)
 
+    maskm = tk.Menu(m, tearoff=0)
+    maskm.add_command(label="蒙版选择对话框…", command=lambda: with_tab(studio, lambda t: open_mask_dialog(t)))
+    maskm.add_command(label="进入蒙版编辑", command=lambda: with_tab(studio, lambda t: enter_mask_edit(t)))
+    maskm.add_command(label="退出蒙版编辑", command=lambda: with_tab(studio, lambda t: exit_mask_edit(t, "已退出蒙版编辑")))
+    maskm.add_separator()
+    maskm.add_command(label="停用/启用蒙版", command=lambda: with_tab(studio, lambda t: toggle_mask_enabled(t)))
+    maskm.add_command(label="反相蒙版", command=lambda: with_tab(studio, lambda t: invert_mask(t)))
+    maskm.add_command(label="删除蒙版", command=lambda: with_tab(studio, lambda t: remove_mask(t)))
+    m.add_cascade(label="蒙版", menu=maskm)
+
     m.add_separator()
     m.add_command(label="图层属性…", command=lambda: with_tab(studio, open_props))
     m._group_titles = ["图层", "合并", "样式与属性", "属性"]
@@ -592,6 +951,7 @@ def bind_keys(studio):
         "<Control-Shift-n>": lambda: with_tab(studio, new_layer),
         "<Control-j>": lambda: with_tab(studio, duplicate_layer),
         "<Control-l>": lambda: with_tab(studio, open_style),
+        "<Control-Alt-m>": lambda: with_tab(studio, lambda t: open_mask_dialog(t)),
     }
     for k, fn in binds.items():
         try:

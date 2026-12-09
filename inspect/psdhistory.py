@@ -13,6 +13,14 @@ def _snap(tab):
     return E.snapshot(tab.psd)
 
 
+def _msnap(tab):
+    try:
+        import psdmask as M
+        return M.snap(tab)
+    except Exception:
+        return None
+
+
 def _limits():
     try:
         import psdedit_ui as EDU
@@ -26,7 +34,7 @@ def ensure(tab):
     hist = getattr(tab, "hist", None)
     if hist:
         return hist
-    tab.hist = [dict(blob=_snap(tab), path=getattr(tab, "path", None),
+    tab.hist = [dict(blob=_snap(tab), masks=_msnap(tab), path=getattr(tab, "path", None),
                      dirty=bool(getattr(tab, "dirty", False)),
                      name=("打开" if getattr(tab, "path", None) else "新建"),
                      kind="state")]
@@ -64,7 +72,7 @@ def sync(tab, force=False):
         if not force:        # 撤销过又没做新动作，别把旧状态记成新动作
             return False
         del tab.hist[tab.hpos + 1:]
-    tab.hist.append(dict(blob=_snap(tab), path=getattr(tab, "path", None),
+    tab.hist.append(dict(blob=_snap(tab), masks=_msnap(tab), path=getattr(tab, "path", None),
                          dirty=bool(getattr(tab, "dirty", False)),
                          name=pend, kind="state"))
     tab.hpos = len(tab.hist) - 1
@@ -86,6 +94,12 @@ def _apply(tab, idx):
     e = tab.hist[idx]
     import psdedit as E
     tab.psd = E.restore(e["blob"])
+    if e.get("masks") is not None:
+        try:
+            import psdmask as _MK
+            _MK.restore(tab, e["masks"])
+        except Exception:
+            pass
     tab.hpos = idx
     tab.refresh()
     try:
@@ -136,7 +150,7 @@ def new_snapshot(tab, name=None):
     ensure(tab)
     sync(tab, force=True)
     n = 1 + sum(1 for e in tab.hist if e.get("kind") == "snapshot")
-    e = dict(blob=_snap(tab), path=getattr(tab, "path", None),
+    e = dict(blob=_snap(tab), masks=_msnap(tab), path=getattr(tab, "path", None),
              dirty=bool(getattr(tab, "dirty", False)),
              name=name or ("快照 %d" % n), kind="snapshot")
     tab.hist.insert(tab.hpos + 1, e)

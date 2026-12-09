@@ -330,8 +330,15 @@ def apply_style(layer_rgba, style):
 
 # ---------- 文档合成 ----------
 
-def render(psd, styles=None, extra=None):
-    """返回 PIL RGBA 合成图。styles 以路径元组为键。"""
+def _mask_for(masks, path):
+    m = (masks or {}).get(path)
+    if m is None or not getattr(m, "enabled", True):
+        return None
+    return m
+
+
+def render(psd, styles=None, extra=None, masks=None):
+    """返回 PIL RGBA 合成图。styles / masks 都以路径元组为键。"""
     styles = styles or {}
     h, w = psd.height, psd.width
 
@@ -374,6 +381,15 @@ def render(psd, styles=None, extra=None):
             if full is None:
                 continue
             full = apply_style(full, styles.get(path))
+            # 蒙版：位图/矢量按像素乘 alpha；剪贴蒙版拿下方 already-composited 的 alpha 当形状
+            ma = _mask_for(masks, path)
+            if ma is not None:
+                if getattr(ma, "kind", "") == "剪贴蒙版":
+                    full[..., 3] *= base[..., 3]
+                else:
+                    a = ma.alpha(psd)
+                    if a is not None:
+                        full[..., 3] *= a
             if opacity < 1.0:
                 full[..., 3] *= opacity
             base[:] = composite_pixel(base, full, mode)
@@ -389,7 +405,7 @@ def render(psd, styles=None, extra=None):
     return Image.fromarray((np.clip(canvas, 0, 1) * 255).astype(np.uint8), "RGBA")
 
 
-def render_layer(psd, path, style=None):
+def render_layer(psd, path, style=None, mask=None):
     """单层视图：只画这一层（样式照样生效），其余区域透明。"""
     h, w = psd.height, psd.width
     layer = layer_by_path(psd, path) if path is not None else None
@@ -409,6 +425,13 @@ def render_layer(psd, path, style=None):
     full[ys0:ys1, xs0:xs1] = arr[ys0 - top:ys1 - top, xs0 - left:xs1 - left]
     if style and style_has_any(style):
         full = apply_style(full, style)
+    if mask is not None and getattr(mask, "enabled", True):
+        if getattr(mask, "kind", "") == "剪贴蒙版":
+            full[..., 3] *= 0.0        # 单层视图没有下方图层，剪贴就是空的
+        else:
+            a = mask.alpha(psd)
+            if a is not None:
+                full[..., 3] *= a
     op = float(getattr(layer, "opacity", 255)) / 255.0
     if op < 1.0:
         full[..., 3] *= op

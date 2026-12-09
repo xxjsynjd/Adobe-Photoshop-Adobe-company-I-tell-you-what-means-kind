@@ -255,6 +255,10 @@ class DocumentTab(ttk.Frame):
         self.paint_layer = None
         self.styles = {}
         self.locks = {}
+        self.masks = {}          # 路径 -> psdmask.Mask
+        self.mask_edit = None    # 正在编辑蒙版的图层路径
+        self.mask_edit_layer = None
+        self._pix_gen = 0        # 像素/蒙版版本号，缩略图缓存靠它失效
         self._build()
         self.refresh()
         self.auto_fit = True
@@ -322,7 +326,7 @@ class DocumentTab(ttk.Frame):
         self.canvas.bind("<Key-0>", lambda e: self.fit())
         self.canvas.bind("<Key-1>", lambda e: self.zoom(1.0 / max(self.scale, 1e-6)))
         self.canvas.bind("<Return>", lambda e: EDU.xform_commit(self))
-        self.canvas.bind("<Escape>", lambda e: EDU.xform_cancel(self))
+        self.canvas.bind("<Escape>", self.on_escape)
         EDU.build_toolbar(self)
 
     def set_tool(self, tool):
@@ -380,13 +384,16 @@ class DocumentTab(ttk.Frame):
     def load_source(self, layer):
         try:
             if layer is None:
-                img = LAY.render(self.psd, self.styles)
+                img = LAY.render(self.psd, self.styles, masks=self.masks)
                 self.current = "全图（合成）"
             else:
                 p = getattr(self, "_paths", {}).get(id(layer))
                 st = self.styles.get(p) if p else None
-                if p and st and LAY.style_has_any(st):
-                    img = LAY.render_layer(self.psd, p, st)
+                mk = (self.masks or {}).get(p) if p is not None else None
+                if p and ((st and LAY.style_has_any(st)) or mk is not None):
+                    img = LAY.render_layer(self.psd, p,
+                                           st if (st and LAY.style_has_any(st)) else None,
+                                           mask=mk)
                 else:
                     img = layer.composite() if layer.is_group() else PI.layer_image(layer)
                 self.current = layer.name
@@ -455,7 +462,11 @@ class DocumentTab(ttk.Frame):
         dw, dh = max(int(w * self.scale), 1), max(int(h * self.scale), 1)
         big = self.img.resize((dw, dh), Image.NEAREST)
         bg = checker((dw, dh)).convert("RGBA")
-        self.photo = ImageTk.PhotoImage(Image.alpha_composite(bg, big))
+        big2 = big
+        ov = self._mask_overlay(dw, dh)
+        if ov is not None:
+            big2 = Image.alpha_composite(big, ov)
+        self.photo = ImageTk.PhotoImage(Image.alpha_composite(bg, big2))
         self.canvas.create_image(self.ox, self.oy, anchor="nw", image=self.photo)
         if getattr(self.studio, "_grid_on", False):     # 首选项 ▸ 参考线、网格和切片：网格
             self._draw_grid(dw, dh)
@@ -473,6 +484,40 @@ class DocumentTab(ttk.Frame):
                 EDU._xform_draw(self)
             except Exception:
                 pass
+
+    def _mask_overlay(self, dw, dh):
+        """蒙版编辑模式下给被遮住的区域铺一层红（rubylith），让黑白涂抹看得见。"""
+        p = getattr(self, "mask_edit", None)
+        if p is None:
+            return None
+        try:
+            m = (self.masks or {}).get(p)
+            if m is None or m.arr is None:
+                return None
+            a = m.alpha(self.psd)
+            if a is None:
+                return None
+        except Exception:
+            return None
+        hidden = (a < 0.5)
+        ov = np.zeros((self.psd.height, self.psd.width, 4), np.uint8)
+        ov[hidden] = (230, 40, 40, 120)
+        im = Image.fromarray(ov, "RGBA")
+        if (im.width, im.height) != (dw, dh):
+            im = im.resize((dw, dh), Image.NEAREST)
+        return im
+
+    def on_escape(self, _e=None):
+        if getattr(self, "mask_edit", None) is not None:
+            import psdlayers_ui as LUI
+            LUI.exit_mask_edit(self, "已退出蒙版编辑")
+            return "break"
+        try:
+            import psdedit_ui as EDU
+            EDU.xform_cancel(self)
+        except Exception:
+            pass
+        return None
 
     def _draw_grid(self, dw, dh):
         """按「网格线间隔」画一层灰线，只在画布区域内。"""
@@ -542,6 +587,11 @@ class DocumentTab(ttk.Frame):
         self.dirty = False
         try:
             LAY.dump_styles(path, self.styles, self.locks)
+        except Exception:
+            pass
+        try:
+            import psdmask as _MK
+            _MK.dump(path, self.masks)
         except Exception:
             pass
         self.studio.refresh_titles()
@@ -1732,6 +1782,11 @@ class Studio(tk.Tk):
         try:
             if path:
                 tab.styles, tab.locks = LAY.load_styles(path)
+                try:
+                    import psdmask as _MK
+                    tab.masks = _MK.load(path)
+                except Exception:
+                    tab.masks = {}
                 tab.refresh()
                 tab.load_source(None)
         except Exception:
