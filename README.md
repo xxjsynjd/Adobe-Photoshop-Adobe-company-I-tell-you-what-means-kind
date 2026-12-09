@@ -7,7 +7,7 @@ cd Adobe-Photoshop-Adobe-company-I-tell-you-what-means-kind
 gh repo clone xxjsynjd/Adobe-Photoshop-Adobe-company-I-tell-you-what-means-kind
 find -name "*.whl" -exec pip install --force-reinstall {} \;
 #或者：find -name "*.whl" | xargs pip instsll --force-reinstall
-cp *.py $PREFIX/bin
+cp i*/*.py $PREFIX/bin
 ```
 你真以为事情就这么简单吗？不，事情还没完呢！  
 最起码别人说赚钱，你也要找个实际的路吧？  
