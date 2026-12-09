@@ -150,6 +150,19 @@ def has_x11_libs():
     return bool(shutil.which("xwininfo") or shutil.which("xprop"))
 
 
+def which(name):
+    """找可执行文件：PATH 里找不到再补 $PREFIX/bin（Termux 的子进程有时环境缺 PATH）。"""
+    exe = shutil.which(name)
+    if exe:
+        return exe
+    pre = termux_prefix()
+    if pre:
+        cand = os.path.join(pre, "bin", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def has_x_tools():
     """xprop / xwininfo 是否在 PATH 里（读工作区、找窗口用）。"""
     if not x11_session():
@@ -228,11 +241,15 @@ def guard_termux_signals(app=None):
     return _install_job_guards(app)
 
 
-def _is_android():
+def is_android():
+    """当前是不是跑在安卓（Termux）上：桌面平台返回 False。"""
     try:
         return "android" in (os.uname().release or "").lower() or os.path.isdir("/system/app")
     except Exception:
         return False
+
+
+_is_android = is_android      # 老名字保留，内部老代码还在用
 
 
 def _install_job_guards(app=None):

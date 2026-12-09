@@ -721,7 +721,10 @@ class Studio(tk.Tk):
         CFG.register_custom_themes(self.cfg)      # 必须在 _menu() 之前，菜单要从 TAB_THEMES 取名字
         self._cfg_limits()
         self.title("PhotoForge")
-        self.overrideredirect(False)         # 普通窗口：交给 WM 管堆叠，别再永远盖住别的窗口
+        # 安卓/Termux：xfwm4 的框撤不掉（那边 libX11 的 XChangeProperty 会直接崩），
+        # 只能走无边框窗口，只留自绘那条标题栏——就是以前的样子；
+        # 桌面平台照旧交给 WM 管堆叠，再用 _MOTIF_WM_HINTS 把系统框撤掉。
+        self.overrideredirect(True if _PLAT.is_android() else False)
         # 窗口化启动：留出桌面边距，可以随便拖，别一上来就铺满整屏
         _sw, _sh = self.winfo_screenwidth(), self.winfo_screenheight()
         _geo = CFG.get(self.cfg, "ui.geometry", "") if CFG.get(self.cfg, "ui.restore", True) else ""
@@ -1329,26 +1332,48 @@ class Studio(tk.Tk):
             pass
 
     def grab_focus(self):
-        """无边框窗口拿键盘焦点：Tk 的 focus_force 在 overrideredirect 下不够，
-        直接对 X11 调 XSetInputFocus。"""
-        if self.overrideredirect():
-            try:
-                import ctypes
-                x11 = ctypes.CDLL("libX11.so.6")
-                x11.XOpenDisplay.restype = ctypes.c_void_p
-                dpy = x11.XOpenDisplay(None)
-                if dpy:
-                    x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
-                                                   ctypes.c_int, ctypes.c_ulong]
-                    x11.XSetInputFocus(dpy, ctypes.c_ulong(int(self.frame(), 16)), 1, 0)
-                    x11.XFlush.argtypes = [ctypes.c_void_p]
-                    x11.XFlush(dpy)
-                    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-                    x11.XCloseDisplay(dpy)
-            except Exception:
-                pass
+        """无边框窗口拿键盘焦点。
+
+        以前是直接在 Tk 进程里 ctypes 调 XSetInputFocus——窗口还没 map 出去时会报
+        BadMatch，Xlib 默认错误处理直接 abort 整个进程（安卓上就是启动即崩）。
+        Xvfb/xfwm4 在的机器上窗口也未必立刻 viewable，所以改成：Tk 自己 focus_force，
+        外加一个独立子进程调 xdotool windowfocus（有就试，没有就算了）。"""
         try:
             self.focus_force()
+        except Exception:
+            pass
+        if not self.overrideredirect():
+            return
+        wid = None
+        try:
+            wid = self.winfo_id()
+        except Exception:
+            return
+        if not wid:
+            return
+        for ms in (700, 1600):
+            self.after(ms, lambda: self._x_focus(wid))
+
+    def _x_focus(self, wid=None):
+        """子进程里给窗口上焦点，失败无副作用（xdotool 没装就只靠 Tk 的 focus_force）。"""
+        try:
+            wid = wid or self.winfo_id()
+        except Exception:
+            return
+        if not wid or (os.environ.get("PHOTOFORGE_NO_XFOCUS") == "1"):
+            return
+        try:                              # 窗口还在路上就别急着开子进程
+            if not self.winfo_viewable():
+                return
+        except Exception:
+            return
+        exe = _PLAT.which("xdotool")
+        if not exe:
+            return
+        try:
+            subprocess.Popen([exe, "windowfocus", "--sync", hex(wid)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, DISPLAY=os.environ.get("DISPLAY", ":0")))
         except Exception:
             pass
 
@@ -1361,6 +1386,8 @@ class Studio(tk.Tk):
 
         注意类型：xfwm4 只认 property type == `_MOTIF_WM_HINTS` 的那份；xprop 只能
         写成 CARDINAL，它就不理。这里直接走 libX11 的 XChangeProperty 自己写。"""
+        if self.overrideredirect():
+            return                       # 无边框窗口本来就没有系统标题栏
         if not _PLAT.has_x11_libs():
             return
         try:
