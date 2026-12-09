@@ -1,0 +1,35 @@
+The Meson build system
+Version: 1.12.1
+Source dir: /data/data/com.termux/files/home/PSD-Tools/scikit_image-0.26.0
+Build dir: /data/data/com.termux/files/home/PSD-Tools/scikit_image-0.26.0/build-android
+Build type: native build
+Project name: scikit-image
+Project version: 0.26.0
+C compiler for the host machine: clang --target=aarch64-linux-android30 (clang 21.1.8 "clang version 21.1.8")
+C linker for the host machine: clang --target=aarch64-linux-android30 ld.lld 21.1.8
+C++ compiler for the host machine: clang++ --target=aarch64-linux-android30 (clang 21.1.8 "clang version 21.1.8")
+C++ linker for the host machine: clang++ --target=aarch64-linux-android30 ld.lld 21.1.8
+Cython compiler for the host machine: cython (cython 3.3.1)
+Host machine cpu family: aarch64
+Host machine cpu: aarch64
+Compiler for C supports arguments -Wno-unused-function: YES 
+Library m found: YES
+Checking if "-Wl,--version-script" links: YES 
+Program cython found: YES (/data/data/com.termux/files/usr/bin/cython)
+Program pythran found: YES (/data/data/com.termux/files/usr/bin/pythran)
+Program cp found: YES (/data/data/com.termux/files/usr/bin/cp)
+Program python3 found: YES (/data/data/com.termux/files/usr/bin/python)
+Found pkg-config: YES (/data/data/com.termux/files/usr/bin/pkg-config) 0.29.2
+Run-time dependency python found: YES 3.14
+Program _build_utils/cythoner.py found: YES (/data/data/com.termux/files/home/PSD-Tools/scikit_image-0.26.0/src/skimage/_build_utils/cythoner.py)
+Compiler for C++ supports arguments -Wno-cpp: YES 
+Run-time dependency python found: YES 3.14
+Build targets in project: 57
+
+scikit-image 0.26.0
+
+  User defined options
+    buildtype: release
+
+Found ninja-1.13.2.git.kitware.jobserver-pipe-1 at /data/data/com.termux/files/usr/bin/ninja
+Generating targets:   0%|          | 0/57 eta ?Generating targets:  12%|█▏        | 7/57 eta 00:00Generating targets:  39%|███▊      | 22/57 eta 00:00                                                    Writing build.ninja:   0%|          | 0/249 eta ?                                                 

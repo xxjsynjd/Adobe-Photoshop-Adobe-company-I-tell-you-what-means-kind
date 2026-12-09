@@ -1,0 +1,7 @@
+psd-tools>=1.9
+numpy
+pillow
+
+[full]
+scipy
+scikit-image

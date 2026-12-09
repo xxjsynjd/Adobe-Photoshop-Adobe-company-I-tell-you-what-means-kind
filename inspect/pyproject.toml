@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photoforge"
+version = "1.0.0"
+description = "PhotoForge · 仿 Adobe Photoshop 2022 的 Tk 图像工作台（兼容模式）"
+readme = { text = "PhotoForge：Tk 实现的多文档图像工作台，支持 PSD 解析/写入、图层与蒙版、画笔与路径、停靠面板与主题体系。", content-type = "text/plain" }
+requires-python = ">=3.9"
+license = { text = "Proprietary" }
+authors = [{ name = "PhotoForge" }]
+keywords = ["photoshop", "psd", "tk", "image", "editor"]
+classifiers = [
+    "Environment :: X11 Applications",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics :: Editors",
+]
+# 运行时依赖：Termux 里这些通常已经装好，pip 安装时可用 --no-deps 跳过重装
+dependencies = [
+    "psd-tools>=1.9",
+    "numpy",
+    "pillow",
+]
+
+[project.optional-dependencies]
+# 模糊/膨胀类滤镜走 scipy，缺了会自动降级；完整特效再装 scikit-image
+full = ["scipy", "scikit-image"]
+
+[project.scripts]
+# 装到 $PREFIX/bin（Linux 上是 ~/.local/bin 或 venv/bin）
+photoforge = "psdstudio:main"
+pf = "psdstudio:main"
+
+[tool.setuptools]
+# 平铺模块：与源码运行时的绝对导入保持一致
+py-modules = [
+    "abrread",
+    "psdbrushpanel",
+    "psdcolorpicker",
+    "psdconfig",
+    "psdconfig_ui",
+    "psddock",
+    "psdedit",
+    "psdedit_ui",
+    "psdfilter",
+    "psdgradient",
+    "psdgradient_ui",
+    "psdhistory",
+    "psdhistorypanel",
+    "psdicons",
+    "psdimage",
+    "psdimage_ui",
+    "psdlayerpanel",
+    "psdlayers",
+    "psdlayers_ui",
+    "psdmenus",
+    "psdmode",
+    "psdoptions",
+    "psdpathpanel",
+    "psdres",
+    "psdsplash",
+    "psdstudio",
+    "psdtoolbox",
+    "psdtoolkit",
+]
+
+[tool.setuptools.packages.find]
+include = ["photoforge_assets*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+photoforge_assets = ["*.png", "*.exe"]

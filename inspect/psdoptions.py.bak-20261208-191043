@@ -1,0 +1,1693 @@
+#!/usr/bin/env python3
+"""选项栏 / 面板显隐 / 排列 —— 让「工具」与「窗口」菜单里原本占位的东西真能干活。
+
+对外接口：
+    OptionsBar(studio)            顶部选项栏（随当前工具变形，PS 2022 的选项条）
+    toggle_panel(studio, name, on)窗口面板显隐（工具 / 图层 / 选项 / 历史记录…）
+    workspace(studio, name)       工作区切换（基本 / 绘画 / 摄影 / 3D）
+    arrange(studio, mode)         排列浮动窗口（层叠 / 水平 / 垂直 / 浮动）
+    PresetsManager(studio)        预设管理器（画笔 / 图案 / 自定形状 / 样式 / 渐变）
+"""
+import os
+import time
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog
+
+import psdedit_ui as EDU
+import psdicons as ICO
+
+# 画笔类工具共用的五个参数：中文名 / 内部键 / 最小 / 最大 / 是否百分比
+BRUSH_PARAMS = [
+    ("大小", "size", 1, 500, False),
+    ("硬度", "hardness", 0, 100, True),
+    ("不透明度", "opacity", 0, 100, True),
+    ("流量", "flow", 0, 100, True),
+    ("间距", "spacing", 1, 500, False),      # 间距本身就是百分比，不是 0~1 的小数
+]
+
+BRUSH_TOOLS = ("画笔工具", "橡皮擦工具", "仿制图章工具", "图案图章工具",
+               "历史记录画笔工具", "颜色替换工具", "混合画笔工具")
+SELECT_TOOLS = ("矩形选框工具", "椭圆选框工具", "单行选框工具", "单列选框工具")
+LASSO_TOOLS = ("套索工具", "多边形套索工具", "磁性套索工具")
+
+
+def _is_brush(cn):
+    return cn in BRUSH_TOOLS or "画笔" in cn or "橡皮" in cn or "图章" in cn
+
+
+class OptionsBar(ttk.Frame):
+    """PS 2022 的选项条：放在菜单栏下面、画布上面，随工具切换重建。"""
+
+    def __init__(self, studio):
+        super().__init__(studio, padding=(6, 3))
+        self.studio = studio
+        self._vars = []          # 保住 Tk 变量，否则被回收后输入框会变空
+        self._mode_widgets = []  # (工具名, [(模式, Canvas)]) —— 四个选区模式小图标
+        self.body = ttk.Frame(self)
+        self.body.pack(fill="x")
+        self.title = ttk.Label(self.body, text="", font=("", 10, "bold"))
+        self.title.pack(side="left", padx=(2, 10))
+        self.holder = ttk.Frame(self.body)
+        self.holder.pack(side="left", fill="x", expand=True)
+        self.sync()
+
+    # ---------------- 重建 ----------------
+    def sync(self):
+        for w in self.holder.winfo_children():
+            w.destroy()
+        self._vars = []
+        self._mode_widgets = []
+        tb = getattr(self.studio, "toolbox", None)
+        if tb is None:
+            return
+        tool = tb.current_tool()
+        cn = tool["cn"]
+        self.title.configure(text=cn.replace("工具", ""))
+
+        if _is_brush(cn):
+            self._brush_row(cn)
+        elif cn in SELECT_TOOLS:
+            self._select_row(cn)
+        elif cn in LASSO_TOOLS:
+            self._feather_row(cn)
+        elif cn == "吸管工具":
+            self._combo_row(cn, "取样大小", ["取样点", "3×3 平均", "5×5 平均", "101×101 平均"], "取样")
+        elif cn == "移动工具":
+            self._check_row(cn, "自动选择", "自动选择图层", True)
+            self._check_row(cn, "显示变换控件", "显示变换控件", False)
+        elif cn == "裁剪工具":
+            self._combo_row(cn, "裁剪比例", ["无限制", "1:1", "3:2", "2:3", "4:3", "16:9", "自定"], "比例")
+        elif cn in ("抓手工具", "缩放工具"):
+            self._check_row(cn, "滚动所有窗口", "缩放时滚动所有窗口", False)
+            self._combo_row(cn, "缩放级别", ["实际像素", "适合屏幕", "填充屏幕", "33.3%", "50%", "100%", "200%"], "缩放")
+        else:
+            ttk.Label(self.holder, text="该工具暂无参数（占位）", foreground="#777").pack(side="left")
+
+    # ---------------- 各类控件 ----------------
+    def _opts(self, cn):
+        return self.studio.tool_opts.setdefault(cn, {})
+
+    def _brush_row(self, cn):
+        b = self.studio.current_brush()
+        for label, key, lo, hi, pct in BRUSH_PARAMS:
+            v = b.get(key, 1.0)
+            num = int(round(float(v) * 100)) if pct else int(round(float(v)))
+            ttk.Label(self.holder, text=label).pack(side="left", padx=(0, 2))
+            var = tk.IntVar(value=max(lo, min(hi, num)))
+            self._vars.append(var)
+            sp = ttk.Spinbox(self.holder, from_=lo, to=hi, textvariable=var, width=5,
+                             command=lambda k=key, p=pct, v=var, l=label, a=lo, b=hi:
+                             self._set_brush(k, p, v, l, a, b))
+            sp.pack(side="left", padx=(0, 8))
+            sp.bind("<Return>", lambda e, k=key, p=pct, v=var, l=label, a=lo, b=hi:
+                    self._set_brush(k, p, v, l, a, b))
+            sp.bind("<FocusOut>", lambda e, k=key, p=pct, v=var, l=label, a=lo, b=hi:
+                    self._set_brush(k, p, v, l, a, b))
+        ttk.Separator(self.holder, orient="vertical").pack(side="left", fill="y", padx=6)
+        ttk.Button(self.holder, text="画笔预设…", width=10,
+                   command=lambda: EDU.BrushDialog(self.studio)).pack(side="left", padx=2)
+        ttk.Button(self.holder, text="复位", width=5,
+                   command=self._reset_brush).pack(side="left", padx=2)
+
+    def _set_brush(self, key, pct, var=None, label="", lo=0, hi=100):
+        """把选项条上的数字写回画笔（真实影响笔迹，超范围自动夹住）。"""
+        try:
+            w = var if var is not None else self.focus_get()
+            num = int(round(float(w.get())))
+        except Exception:
+            return
+        num = max(int(lo), min(int(hi), num))
+        try:
+            w.set(num)                      # 回填夹住后的值，输入框不会留脏数字
+        except Exception:
+            pass
+        val = num / 100.0 if pct else float(num)
+        self.studio.brush_ov[key] = val
+        self.studio.refresh_brush_label()
+        self.studio.status(f"画笔{label or key} = {('%.0f%%' % (val * 100)) if pct else ('%.0fpx' % val)}")
+
+    def _reset_brush(self):
+        self.studio.brush_ov.clear()
+        self.studio.refresh_brush_label()
+        self.sync()
+        self.studio.status("画笔参数已复位到预设值")
+
+    def _select_row(self, cn):
+        o = self._opts(cn)
+        self._mode_icons(cn)
+        ttk.Label(self.holder, text="羽化").pack(side="left", padx=(0, 2))
+        fe = tk.IntVar(value=int(o.get("羽化", 0)))
+        self._vars.append(fe)
+        sp = ttk.Spinbox(self.holder, from_=0, to=250, textvariable=fe, width=5,
+                         command=lambda: self._set(cn, "羽化", fe.get()))
+        sp.pack(side="left", padx=(0, 10))
+        sp.bind("<FocusOut>", lambda e: self._set(cn, "羽化", fe.get()))
+        ttk.Label(self.holder, text="样式").pack(side="left", padx=(0, 2))
+        st = tk.StringVar(value=o.get("样式", "正常"))
+        self._vars.append(st)
+        cb = ttk.Combobox(self.holder, textvariable=st, values=["正常", "固定比例", "固定大小"],
+                          state="readonly", width=9)
+        cb.pack(side="left", padx=(0, 10))
+        cb.bind("<<ComboboxSelected>>", lambda e: self._set(cn, "样式", st.get()))
+        self._check_row(cn, "消除锯齿", "消除锯齿", True)
+
+    def _feather_row(self, cn):
+        o = self._opts(cn)
+        self._mode_icons(cn)
+        ttk.Label(self.holder, text="羽化").pack(side="left", padx=(0, 2))
+        fe = tk.IntVar(value=int(o.get("羽化", 0)))
+        self._vars.append(fe)
+        sp = ttk.Spinbox(self.holder, from_=0, to=250, textvariable=fe, width=5,
+                         command=lambda: self._set(cn, "羽化", fe.get()))
+        sp.pack(side="left", padx=(0, 10))
+        self._check_row(cn, "消除锯齿", "消除锯齿", True)
+
+    def _combo_row(self, cn, label, values, key):
+        o = self._opts(cn)
+        ttk.Label(self.holder, text=label).pack(side="left", padx=(0, 2))
+        var = tk.StringVar(value=o.get(key, values[0]))
+        self._vars.append(var)
+        cb = ttk.Combobox(self.holder, textvariable=var, values=values, state="readonly", width=12)
+        cb.pack(side="left", padx=(0, 10))
+        cb.bind("<<ComboboxSelected>>", lambda e: self._set(cn, key, var.get()))
+
+    def _check_row(self, cn, label, key, default):
+        o = self._opts(cn)
+        var = tk.BooleanVar(value=bool(o.get(key, default)))
+        self._vars.append(var)
+        ttk.Checkbutton(self.holder, text=label, variable=var,
+                        command=lambda: self._set(cn, key, var.get())).pack(side="left", padx=(0, 10))
+
+    def _set(self, cn, key, value):
+        self._opts(cn)[key] = value
+        self.studio.status(f"{cn}：{key} = {value}")
+        if key == "显示变换控件":
+            try:
+                self.studio.set_transform_widget(bool(value), cn)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+    # ---------------- 选区运算模式（新/加/减/交） ----------------
+    SEL_MODES = ("新选区", "添加到选区", "从选区减去", "与选区交叉")
+    HINTS = {"新选区": "新选区：替换原有选区",
+             "添加到选区": "添加到选区：并进原有选区",
+             "从选区减去": "从选区减去：从原有选区里挖掉",
+             "与选区交叉": "与选区交叉：只保留重叠部分"}
+
+    def _mode_icons(self, cn):
+        cur = self._opts(cn).get("选区模式", "新选区")
+        box = ttk.Frame(self.holder)
+        box.pack(side="left", padx=(0, 10))
+        icons = []
+        for mode in self.SEL_MODES:
+            cv = tk.Canvas(box, width=20, height=20, highlightthickness=0,
+                           bg="#ececec", cursor="hand2")
+            cv.pack(side="left", padx=1)
+            cv.bind("<Button-1>", lambda e, m=mode: self._set_mode(cn, m))
+            cv.bind("<Enter>", lambda e, m=mode: self.studio.status(self.HINTS[m]))
+            icons.append((mode, cv))
+        self._mode_widgets.append((cn, icons))
+        self._paint_modes(cn)
+        ttk.Separator(self.holder, orient="vertical").pack(side="left", fill="y", padx=6)
+
+    def _set_mode(self, cn, mode):
+        self._opts(cn)["选区模式"] = mode
+        self._paint_modes(cn)
+        self.studio.status(self.HINTS.get(mode, mode))
+
+    def _paint_modes(self, cn):
+        cur = self._opts(cn).get("选区模式", "新选区")
+        for name, icons in self._mode_widgets:
+            if name != cn:
+                continue
+            for mode, cv in icons:
+                active = (mode == cur)
+                cv.configure(bg="#cfe3f7" if active else "#ececec")
+                cv.delete("all")
+                ln = "#1a1a1a"
+                if mode == "新选区":
+                    cv.create_rectangle(3, 4, 16, 17, outline=ln, dash=(2, 2))
+                elif mode == "添加到选区":
+                    cv.create_rectangle(2, 6, 11, 17, outline=ln)
+                    cv.create_rectangle(6, 2, 15, 13, outline=ln)
+                elif mode == "从选区减去":
+                    cv.create_rectangle(2, 3, 17, 18, outline=ln)
+                    cv.create_rectangle(6, 7, 13, 14, fill="#ececec", outline="#777", dash=(2, 2))
+                else:
+                    cv.create_rectangle(2, 6, 11, 17, outline=ln)
+                    cv.create_rectangle(6, 2, 15, 13, outline=ln)
+                    cv.create_polygon(6, 6, 11, 6, 11, 13, 6, 13, fill="#9ec5ea", outline="")
+
+
+# ---------------------------------------------------------------- 面板显隐
+
+PANELS_REAL = ("工具", "选项", "图层")
+PANELS_STUB = ("工具选项", "历史记录", "画笔", "画笔预设", "颜色", "色板",
+               "信息", "导航器", "属性", "字符", "段落")
+
+
+def toggle_panel(studio, name, on):
+    if name == "工具":
+        if on:
+            studio.toolbox.pack(side="left", fill="y", before=studio.nb)
+        else:
+            studio.toolbox.pack_forget()
+    elif name == "选项":
+        if on:
+            studio.options.pack(side="top", fill="x", before=studio.nb)
+        else:
+            studio.options.pack_forget()
+    elif name == "图层":
+        for tab in getattr(studio, "docs", []):
+            try:
+                if on:
+                    tab.left.pack(side="left", fill="y", before=tab.canvas)
+                else:
+                    tab.left.pack_forget()
+            except Exception:
+                pass
+    elif name == "工具选项":
+        toggle_panel(studio, "选项", on)
+        return
+    else:
+        studio.status(f"面板「{name}」还没做（占位）")
+        return
+    studio.status(f"面板「{name}」{'显示' if on else '隐藏'}")
+
+
+def workspace(studio, name):
+    """工作区：基本=全开；绘画=关选项栏；摄影=关工具；3D=只留画布。"""
+    if name == "基本":
+        for n in PANELS_REAL:
+            toggle_panel(studio, n, True)
+    elif name == "绘画":
+        toggle_panel(studio, "工具", True)
+        toggle_panel(studio, "图层", True)
+        toggle_panel(studio, "选项", False)
+    elif name == "摄影":
+        toggle_panel(studio, "图层", True)
+        toggle_panel(studio, "工具", False)
+        toggle_panel(studio, "选项", False)
+    elif name == "3D":
+        for n in PANELS_REAL:
+            toggle_panel(studio, n, False)
+    studio.status(f"工作区已切到「{name}」")
+
+
+# ---------------------------------------------------------------- 排列
+
+def _float_wins(studio):
+    return [w for w in studio.winfo_children()
+            if isinstance(w, tk.Toplevel) and w.winfo_exists() and w.winfo_viewable()
+            and w is not getattr(studio, "options_focus", None)]
+
+
+def arrange(studio, mode):
+    wins = _float_wins(studio)
+    if not wins:
+        studio.status("没有浮动窗口（对话框都关掉后就只剩主窗口）")
+        return
+    sw, sh = studio.winfo_screenwidth(), studio.winfo_screenheight()
+    if mode == "层叠":
+        for i, w in enumerate(wins):
+            w.geometry(f"+{60 + i * 28}+{50 + i * 28}")
+    elif mode == "水平平铺":
+        h = max(120, (sh - 120) // max(1, len(wins)))
+        for i, w in enumerate(wins):
+            w.geometry(f"{sw}+{h}+0+{i * h}")
+    elif mode == "垂直平铺":
+        wdt = max(160, sw // max(1, len(wins)))
+        for i, w in enumerate(wins):
+            w.geometry(f"{wdt}+{sh}+{i * wdt}+0")
+    elif mode == "浮动":
+        for i, w in enumerate(wins):
+            w.geometry(f"+{40 + i * 200}+{40}")
+    studio.status(f"已{mode} {len(wins)} 个浮动窗口")
+
+
+# ---------------------------------------------------------------- 预设管理器
+
+class PresetsManager(tk.Toplevel):
+    KINDS = {
+        "画笔": ("brushes", "名称", "size"),
+        "图案": ("patterns", "名称", "size"),
+        "自定形状": ("shapes", "名称", "size"),
+        "样式": ("styles", "名称", "size"),
+        "渐变": ("gradients", "名称", "size"),
+    }
+
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.title("预设管理器")
+        self.studio = studio
+        self.geometry("560x380")
+        EDU.polish(self)
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Label(top, text="预设类型").pack(side="left")
+        self.kind = ttk.Combobox(top, values=list(self.KINDS), state="readonly", width=12)
+        self.kind.set("画笔")
+        self.kind.pack(side="left", padx=6)
+        self.kind.bind("<<ComboboxSelected>>", lambda e: self._reload())
+        self.cnt = ttk.Label(top, text="", foreground="#555")
+        self.cnt.pack(side="right")
+
+        mid = ttk.Frame(f)
+        mid.pack(fill="both", expand=True, pady=8)
+        self.lst = tk.Listbox(mid, activestyle="none", exportselection=False)
+        sb = ttk.Scrollbar(mid, orient="vertical", command=self.lst.yview)
+        self.lst.configure(yscrollcommand=sb.set)
+        self.lst.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        btns = ttk.Frame(f)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="载入…", command=self._load).pack(side="left", padx=2)
+        ttk.Button(btns, text="重命名", command=self._rename).pack(side="left", padx=2)
+        ttk.Button(btns, text="删除", command=self._delete).pack(side="left", padx=2)
+        ttk.Button(btns, text="关闭", command=self.destroy).pack(side="right", padx=2)
+        self._reload()
+
+    def _items(self):
+        attr = self.KINDS[self.kind.get()][0]
+        return getattr(self.studio, attr, [])
+
+    def _reload(self):
+        self.lst.delete(0, "end")
+        items = self._items()
+        key = self.KINDS[self.kind.get()][1]
+        for i, it in enumerate(items):
+            name = it.get(key) or it.get("name") or f"#{i + 1}"
+            size = it.get("size")
+            extra = f"　{int(float(size))}px" if size not in (None, "") else ""
+            self.lst.insert("end", f"{i + 1}. {name}{extra}")
+        self.cnt.configure(text=f"共 {len(items)} 个")
+
+    def _sel(self):
+        s = self.lst.curselection()
+        return s[0] if s else None
+
+    def _load(self):
+        kind = self.kind.get()
+        if kind == "画笔":
+            EDU.BrushDialog(self.studio)
+        elif kind == "图案":
+            EDU.PatternDialog(self.studio, stamp=False)
+        else:
+            messagebox.showinfo("预设管理器", f"「{kind}」的载入还没接（当前只支持画笔与图案）", parent=self)
+            return
+        self.after(700, self._reload)
+
+    def _rename(self):
+        i = self._sel()
+        if i is None:
+            return
+        items = self._items()
+        old = items[i].get("name", "")
+        new = simpledialog.askstring("重命名", "新名称：", initialvalue=old, parent=self)
+        if new:
+            items[i]["name"] = new
+            self._reload()
+
+    def _delete(self):
+        i = self._sel()
+        if i is None:
+            return
+        items = self._items()
+        if self.kind.get() == "画笔" and len(items) <= 1:
+            messagebox.showwarning("预设管理器", "至少要留一支画笔", parent=self)
+            return
+        del items[i]
+        if self.kind.get() == "画笔":
+            self.studio.brush_index = min(self.studio.brush_index, max(0, len(items) - 1))
+            try:
+                import abrread as AR
+                AR.save_presets(self.studio.brushes,
+                                os.path.expanduser("~/.psdstudio_brushes.npz"))
+            except Exception:
+                pass
+            self.studio.refresh_brush_label()
+        self._reload()
+
+
+# ---------------- 选项卡主题（窗口 ▸ 选项卡主题） ----------------
+# 只改 ttk.Notebook 的观感，不动功能；切换即时生效，状态栏回显。
+TAB_THEMES = {
+    "Windows File Explorer": {
+        # ttk Notebook 用（图层样式等对话框里的小标签页沿用）
+        "note_bg": "#F3F3F3", "tab_bg": "#E4E4E4", "tab_fg": "#1B1B1B",
+        "sel_bg": "#FFFFFF", "sel_fg": "#000000",
+        "font": ("Segoe UI", 9, "normal"),
+        "padding": (14, 5, 14, 5), "sel_padding": (14, 6, 14, 4),
+        "border": 1, "tabmargins": (2, 3, 2, 0),
+        # 自绘标签条用（DocTabs）：方角、浅灰未选中、白底选中、底部分隔线，无指示线
+        "font_family": "Segoe UI", "font_size": 9, "sel_bold": False,
+        "header_h": 30, "start_x": 2, "gap": 2, "padx": 12,
+        "bar_bg": "#F3F3F3", "hover_bg": "#E5F3FF",
+        "accent": None, "indicator_h": 0, "divider": "#CFCFCF",
+        "file_tab": {"bg": "#F3F3F3", "fg": "#1B1B1B", "bold": False,
+                     "divider": "#C9C9C9"}, "file_tab_w": 62,
+        # —— 功能区（Ribbon）皮肤：照 Win10 文件资源管理器，不是 Office 那套 ——
+        # 选项卡条浅灰、选中项是一块浅灰底；「文件」是深蓝实心块 + 白字；
+        # 命令区纯白、组之间细竖线、每组底部居中一行灰色小字组名。
+        "rib_frame": "#F0F0F0", "rib_strip": "#F0F0F0", "rib_bar": "#FFFFFF",
+        "rib_tab_fg": "#3F3F3F", "rib_tab_hover": "#E4F0FA",
+        "rib_sel_bg": "#FFFFFF", "rib_sel_fg": "#000000", "rib_small_icons": True,
+        "rib_hline": "#D6D6D6", "rib_indicator": None,
+        "rib_hover": "#DDEBF7", "rib_ink": "#1F1F1F",
+        "rib_sep": "#D6D6D6", "rib_file": {"bg": "#0E5FA8", "fg": "#FFFFFF"},
+        "rib_file_w": 58, "rib_group_label": True, "rib_group_ink": "#6D6D6D",
+        "hint": "资源管理器风格：深蓝「文件」块 + 白底命令区 + 组名在组底",
+    },
+    "Microsoft Office Operation Panel": {
+        "note_bg": "#FBFBFB", "tab_bg": "#EFEFEF", "tab_fg": "#605E5C",
+        "sel_bg": "#FFFFFF", "sel_fg": "#1F1F1F",
+        "font": ("Segoe UI", 10, "bold"),
+        "padding": (18, 8, 18, 8), "sel_padding": (18, 9, 18, 7),
+        "border": 0, "tabmargins": (6, 6, 6, 0),
+        # 照 Word 2021 / PowerPoint 2021 的 ribbon：白底、纯文字、无边框，
+        # 未选中深灰、选中深黑半粗，底部一条 3px 主题色指示线
+        "font_family": "Segoe UI", "font_size": 10, "sel_bold": True,
+        "header_h": 34, "start_x": 6, "gap": 5, "padx": 15,
+        "bar_bg": "#FFFFFF", "hover_bg": "#F3F2F1",
+        "accent": "#2B579A", "indicator_h": 3, "divider": None, "max_w": 260,
+        # Word 的「文件」是主题色实心块 + 白字，点了铺满整窗（Backstage）
+        "file_tab": {"bg": "#2B579A", "fg": "#FFFFFF", "bold": True},
+        "file_tab_w": 74,
+        # Office 那套：白底命令区、组之间只用留白 + 细线，不写组名（贴参考图里的编辑页）
+        "rib_frame": "#FFFFFF", "rib_strip": "#FFFFFF", "rib_bar": "#FFFFFF",
+        "rib_tab_fg": "#605E5C", "rib_tab_hover": "#F3F2F1",
+        "rib_sel_bg": "#FFFFFF", "rib_sel_fg": "#1F1F1F",
+        "rib_hline": "#EDEBE9", "rib_indicator": "#2B579A",
+        "rib_hover": "#E1DFDD", "rib_ink": "#1F1F1F",
+        "rib_sep": "#E1DFDD", "rib_file": {"bg": "#2B579A", "fg": "#FFFFFF"},
+        "rib_file_w": 74, "rib_group_label": False, "rib_group_ink": "#8A8886", "rib_small_icons": False,
+        "hint": "Office 功能区风格：白底纯文字标签 + 选中项底部主题色指示线",
+    },
+}
+DEFAULT_TAB_THEME = "Windows File Explorer"
+
+
+def tab_theme_of(studio):
+    return getattr(studio, "tab_theme", DEFAULT_TAB_THEME)
+
+
+def apply_tab_theme(studio, name=None, note=True):
+    """切换选项卡外观主题（Windows File Explorer / Microsoft Office Operation Panel）。"""
+    name = name or tab_theme_of(studio)
+    cfg = TAB_THEMES.get(name) or TAB_THEMES[DEFAULT_TAB_THEME]
+    studio.tab_theme = name if name in TAB_THEMES else DEFAULT_TAB_THEME
+    try:
+        st = ttk.Style(studio)
+        st.configure("TNotebook",
+                     background=cfg["note_bg"], borderwidth=0,
+                     tabmargins=cfg["tabmargins"])
+        st.configure("TNotebook.Tab",
+                     background=cfg["tab_bg"], foreground=cfg["tab_fg"],
+                     font=cfg["font"], padding=cfg["padding"],
+                     borderwidth=cfg["border"], relief="flat")
+        st.map("TNotebook.Tab",
+               background=[("selected", cfg["sel_bg"])],
+               foreground=[("selected", cfg["sel_fg"])],
+               padding=[("selected", cfg["sel_padding"])],
+               expand=[("selected", (0, 0, 0, 0))])
+    except Exception as e:
+        if note:
+            try:
+                studio.status(f"主题应用失败：{type(e).__name__} {e}")
+            except Exception:
+                pass
+        return
+    try:
+        nb = getattr(studio, "nb", None)
+        if nb is not None:
+            if isinstance(nb, DocTabs):
+                nb.set_theme(cfg)
+            nb.update_idletasks()
+            nb.pack_configure(pady=0)
+    except Exception:
+        pass
+    try:                       # 功能区皮肤跟着一起换（这是两个主题真正的差别所在）
+        rb = getattr(studio, "ribbon", None)
+        if rb is not None:
+            rb.set_theme(cfg)
+    except Exception:
+        pass
+    if note:
+        try:
+            studio.status(f"选项卡主题：{name} —— {cfg['hint']}")
+        except Exception:
+            pass
+
+
+def _menu_release_grab(menu):
+    """菜单真正收起（Unmap）之后才释放 grab。"""
+    try:
+        if menu.grab_current() is not None:
+            menu.grab_release()
+    except Exception:
+        pass
+
+
+def pop_menu_at(menu, x, y, delay=40):
+    """延后一拍弹出，并把菜单往下让开鼠标。
+
+    X11 上 tk_popup 弹出的瞬间，指针若正好落在第一项里，抬手的残余事件会被菜单
+    当成“选中”而直接 invoke —— 表现就是“我只点开了菜单，它自己把第一项点了”。
+    这里延迟 40ms 再弹，并下移 6px，保证指针一开始不在任何项上。
+
+    注意：**不要在 tk_popup 之后立刻 grab_release**。Tk 的菜单靠 grab 才能把
+    “点窗口空白处”识别成 unpost；提前释放 grab，菜单就会挂在屏幕上点哪都不消失，
+    底下被它遮住的区域也等不到 Expose —— 看着就是一片白块。改为 <Unmap> 时释放。"""
+    def _post():
+        try:
+            menu.tk_popup(int(x), int(y) + 6)
+        except Exception:
+            pass
+    try:
+        if not getattr(menu, "_psd_unmap_hook", False):
+            menu._psd_unmap_hook = True
+            menu.bind("<Unmap>", lambda e: _menu_release_grab(menu), add="+")
+    except Exception:
+        pass
+    try:
+        menu.after(delay, _post)
+    except Exception:
+        _post()
+
+
+def _invoke_by_label(menu, idx, label):
+    """按文字复查一次再执行：菜单被动态改过（最近打开、上下文菜单）时下标会错位，
+    照旧 index 直接 invoke 就会“点这个执行了那个”。"""
+    try:
+        if menu.entrycget(idx, "label") == label:
+            menu.invoke(idx)
+            return
+    except Exception:
+        pass
+    try:
+        end = menu.index("end")
+    except Exception:
+        return
+    for i in range(end + 1):
+        try:
+            if menu.type(i) != "separator" and menu.entrycget(i, "label") == label:
+                menu.invoke(i)
+                return
+        except Exception:
+            continue
+
+
+def build_tab_theme_menu(studio, parent):
+    """窗口 ▸ 选项卡主题：两个单选，第一个默认。"""
+    men = tk.Menu(parent, tearoff=0)
+    var = tk.StringVar(value=tab_theme_of(studio))
+    studio._tab_theme_var = var            # 保活，避免 Tk 变量被回收
+    for name in TAB_THEMES:
+        men.add_radiobutton(label=name, variable=var, value=name,
+                            command=lambda n=name: apply_tab_theme(studio, n))
+    return men, var
+
+
+# ---------------- 自绘文档标签条（DocTabs） ----------------
+# ttk 的 TNotebook.Tab 画不出 Office 那条「选中项底部主题色指示线」，
+# 所以文档区改用一个自绘标签条：Canvas 画标签，页面本体照旧是 DocumentTab。
+# 对外保持 ttk.Notebook 的最小接口：add / select / tab / forget / tabs / bind。
+from tkinter import font as _tkfont
+
+
+class DocTabs(ttk.Frame):
+    def __init__(self, master, theme=None):
+        super().__init__(master)
+        self._pages = []
+        self._texts = {}
+        self._cur = None
+        self._hover = None
+        self._hit = {}
+        self._changed_cb = []
+        self._fonts = {}
+        self._cfg = TAB_THEMES.get(theme or DEFAULT_TAB_THEME,
+                                   TAB_THEMES[DEFAULT_TAB_THEME])
+        self.header = tk.Canvas(self, height=self._cfg["header_h"], bd=0,
+                                highlightthickness=0, bg=self._cfg["bar_bg"])
+        self.header.pack(side="top", fill="x")
+        self.header.bind("<Button-1>", self._on_click)
+        self.header.bind("<Motion>", self._on_motion)
+        self.header.bind("<Leave>", self._on_leave)
+        self.header.bind("<Configure>", lambda e: self._redraw())
+
+    # -- 主题
+    def set_theme(self, cfg):
+        self._cfg = cfg
+        self._fonts = {}
+        self.header.configure(height=cfg["header_h"], bg=cfg["bar_bg"])
+        self._redraw()
+
+    def _fit(self, text, font, maxw):
+        """标签文字超宽就中间截断成「abr_demo.psd」那样的省略号。"""
+        if font.measure(text) <= maxw:
+            return text
+        while text and font.measure(text + "…") > maxw:
+            text = text[:-1]
+        return (text + "…") if text else "…"
+
+    def _font(self, bold):
+        if bold not in self._fonts:
+            self._fonts[bold] = _tkfont.Font(
+                family=self._cfg.get("font_family", "Segoe UI"),
+                size=self._cfg.get("font_size", 9),
+                weight="bold" if bold else "normal")
+        return self._fonts[bold]
+
+    # -- Notebook 兼容接口
+    def add(self, widget, text=""):
+        self._pages.append(widget)
+        self._texts[widget] = text or str(widget)
+        if self._cur is None:
+            self._set_current(widget, notify=True)
+        else:
+            self._redraw()
+        return widget
+
+    def tab(self, widget, text=None):
+        if widget in self._texts and text is not None:
+            self._texts[widget] = text
+            self._redraw()
+
+    def forget(self, widget):
+        if widget in self._pages:
+            self._pages.remove(widget)
+            self._texts.pop(widget, None)
+            widget.pack_forget()
+            if self._cur is widget:
+                self._cur = self._pages[0] if self._pages else None
+                if self._cur is not None:
+                    self._cur.pack(fill="both", expand=True)
+                self._notify()
+            self._redraw()
+
+    def tabs(self):
+        return tuple(str(p) for p in self._pages)
+
+    def index(self, widget):
+        for i, p in enumerate(self._pages):
+            if p is widget or str(p) == str(widget):
+                return i
+        return -1
+
+    def select(self, widget=None):
+        if widget is None:
+            return str(self._cur) if self._cur is not None else ""
+        w = widget
+        if isinstance(w, str):
+            try:
+                w = self.nametowidget(w)
+            except Exception:
+                return str(self._cur) if self._cur is not None else ""
+        if w in self._pages and w is not self._cur:
+            self._set_current(w, notify=True)
+        return str(self._cur) if self._cur is not None else ""
+
+    def _set_current(self, widget, notify=True):
+        for p in self._pages:
+            if p is widget:
+                p.pack(fill="both", expand=True)
+            else:
+                p.pack_forget()
+        self._cur = widget
+        if notify:
+            self._notify()
+        self._redraw()
+
+    def bind(self, seq=None, func=None, add=None):
+        if seq == "<<NotebookTabChanged>>":
+            if func:
+                self._changed_cb.append(func)
+            return ""
+        return super().bind(seq, func, add)
+
+    def _notify(self):
+        for cb in list(self._changed_cb):
+            try:
+                cb(None)
+            except Exception:
+                pass
+
+    # -- 交互
+    def _on_click(self, e):
+        fh = getattr(self, "_file_hit", None)
+        if fh and fh[0] <= e.x <= fh[1]:
+            try:
+                self.master.toggle_backstage()
+            except Exception:
+                pass
+            return
+        hit = None
+        for p, (x0, x1) in self._hit.items():
+            if x0 <= e.x <= x1:
+                hit = p
+                break
+        if hit is not None and hit is not self._cur:
+            self._set_current(hit)
+
+    def _on_motion(self, e):
+        h = None
+        for p, (x0, x1) in self._hit.items():
+            if x0 <= e.x <= x1:
+                h = p
+                break
+        if h is not self._hover:
+            self._hover = h
+            self.config(cursor="hand2" if h is not None else "")
+            self._redraw()
+
+    def _on_leave(self, e):
+        if self._hover is not None:
+            self._hover = None
+            self.config(cursor="")
+            self._redraw()
+
+    # -- 绘制
+    def _redraw(self):
+        c = self.header
+        cfg = self._cfg
+        c.delete("all")
+        H = cfg["header_h"]
+        c.configure(bg=cfg["bar_bg"], height=H)
+        W = max(c.winfo_width(), 1)
+        div = cfg.get("divider")
+        if div:                                   # 资源管理器：整条底部分隔线
+            c.create_line(0, H - 1, W, H - 1, fill=div)
+        self._hit = {}
+        self._file_hit = None
+        acc_h = cfg.get("indicator_h", 0)
+        x = cfg.get("start_x", 4)
+        ft = cfg.get("file_tab")
+        if ft:                                    # 最左侧「文件」块
+            f = self._font(bool(ft.get("bold")))
+            fw = max(f.measure("文件") + cfg.get("padx", 14) * 2,
+                     cfg.get("file_tab_w", 0))
+            c.create_rectangle(0, 0, fw, H, fill=ft["bg"], outline="")
+            c.create_text(fw / 2, (H - acc_h) // 2, text="文件", font=f,
+                          fill=ft["fg"])
+            if ft.get("divider"):
+                c.create_line(fw, 0, fw, H, fill=ft["divider"])
+            self._file_hit = (0, fw)
+            x = fw + cfg.get("gap", 0)
+        for p in self._pages:
+            text = self._texts.get(p, "文档")
+            sel = p is self._cur
+            f = self._font(bool(cfg.get("sel_bold")) and sel)
+            text = self._fit(text, f, cfg.get("max_w", 260))
+            w = f.measure(text) + cfg.get("padx", 14) * 2
+            if sel:                               # 选中项白底，盖住分隔线
+                c.create_rectangle(x, 0, x + w, H, fill=cfg["sel_bg"],
+                                   outline="")
+            elif p is self._hover:
+                c.create_rectangle(x, 0, x + w, H - 1,
+                                   fill=cfg.get("hover_bg", cfg["tab_bg"]),
+                                   outline="")
+            ty = (H - acc_h) // 2
+            c.create_text(x + w / 2, ty, text=text, font=f,
+                          fill=cfg["sel_fg"] if sel else cfg["tab_fg"])
+            if sel and acc_h:                     # Office：选中项底部指示线
+                c.create_rectangle(x, H - acc_h, x + w, H,
+                                   fill=cfg.get("accent") or "#2B579A",
+                                   outline="")
+            self._hit[p] = (x, x + w)
+            x += w + cfg.get("gap", 0)
+
+
+# ---------------- 文件 Backstage（Word 式整窗「文件」页） ----------------
+# 原版 Word / PowerPoint 点「文件」不是弹菜单，而是在当前窗口内换成一张整页：
+# 左侧竖排命令（新建/打开/保存/另存为/打印/关闭…），右侧是选中项的详情，
+# 右上角一个 ← 返回。这里照此实现，动作仍走 studio 已有的方法。
+class Backstage(tk.Frame):
+    LEFT_W = 224
+    ACCENT = "#2B579A"
+    IDLE_BG = "#F3F3F3"
+    HOVER_BG = "#EAEAEA"
+    SEL_BG = "#FFFFFF"
+
+    ITEMS = ("新建", "打开", "关闭当前选项卡", "关闭全部", "保存", "全部保存",
+             "另存为", "导入", "导出", "打印")
+
+    def __init__(self, studio):
+        super().__init__(studio, bg="#FFFFFF")
+        self.studio = studio
+        self.item = None
+        self._rows = {}
+        self._build()
+        self.bind("<Escape>", lambda e: self.close())
+
+    # -- 布局
+    def _build(self):
+        left = tk.Frame(self, bg=self.IDLE_BG, width=self.LEFT_W)
+        left.pack(side="left", fill="y", anchor="nw")
+        left.pack_propagate(False)
+        self.left = left
+        tk.Label(left, text="文件", bg=self.IDLE_BG, fg=self.ACCENT, anchor="w",
+                 font=("Segoe UI", 22, "bold")).pack(fill="x", padx=16, pady=(16, 10))
+        for key in self.ITEMS:
+            row = tk.Frame(left, bg=self.IDLE_BG)
+            row.pack(fill="x")
+            bar = tk.Frame(row, width=5, bg=self.IDLE_BG)
+            bar.pack(side="left", fill="y")
+            lb = tk.Label(row, text=key, bg=self.IDLE_BG, fg="#323130", anchor="w",
+                          font=("Segoe UI", 12), padx=14, pady=11, cursor="hand2")
+            lb.pack(side="left", fill="x", expand=True)
+            for w in (row, bar, lb):
+                w.bind("<Button-1>", lambda e, k=key: self._select(k))
+            lb.bind("<Enter>", lambda e, k=key: self._hover(k, True))
+            lb.bind("<Leave>", lambda e, k=key: self._hover(k, False))
+            self._rows[key] = (row, bar, lb)
+        # 左下角「退出」
+        qrow = tk.Frame(left, bg=self.IDLE_BG)
+        qrow.pack(side="bottom", fill="x", pady=(0, 6))
+        qbar = tk.Frame(qrow, width=5, bg=self.IDLE_BG)
+        qbar.pack(side="left", fill="y")
+        qlb = tk.Label(qrow, text="退出", bg=self.IDLE_BG, fg="#323130", anchor="w",
+                       font=("Segoe UI", 12), padx=14, pady=11, cursor="hand2")
+        qlb.pack(side="left", fill="x", expand=True)
+        for w in (qrow, qbar, qlb):
+            w.bind("<Button-1>", lambda e: self.studio.quit_app())
+        qlb.bind("<Enter>", lambda e: self._paint(qrow, qbar, qlb, True))
+        qlb.bind("<Leave>", lambda e: self._paint(qrow, qbar, qlb, False))
+
+        # 右侧：返回 + 标题 + 详情
+        right = tk.Frame(self, bg="#FFFFFF")
+        right.pack(side="left", fill="both", expand=True)
+        self.right = right
+        top = tk.Frame(right, bg="#FFFFFF")
+        top.pack(fill="x")
+        back = tk.Label(top, text="←  返回", bg="#FFFFFF", fg=self.ACCENT,
+                        font=("Segoe UI", 12), cursor="hand2", padx=12, pady=8)
+        back.pack(side="right", padx=(0, 16), pady=(12, 0))
+        back.bind("<Button-1>", lambda e: self.close())
+        self.title_lb = tk.Label(top, text="", bg="#FFFFFF", fg="#1F1F1F", anchor="w",
+                                 font=("Segoe UI", 26, "bold"))
+        self.title_lb.pack(side="left", padx=24, pady=(12, 0))
+        tk.Frame(right, bg="#E1DFDD", height=1).pack(fill="x", padx=24, pady=(6, 0))
+        self.body = tk.Frame(right, bg="#FFFFFF")
+        self.body.pack(fill="both", expand=True, padx=24, pady=(8, 16))
+
+    def _paint(self, row, bar, lb, hot):
+        sel = lb.cget("text") == self.item
+        bg = self.SEL_BG if sel else (self.HOVER_BG if hot else self.IDLE_BG)
+        row.configure(bg=bg)
+        lb.configure(bg=bg)
+        bar.configure(bg=self.ACCENT if sel else bg)
+
+    def _hover(self, key, hot):
+        row, bar, lb = self._rows[key]
+        self._paint(row, bar, lb, hot)
+
+    # -- 开关
+    def open(self, item="新建"):
+        try:
+            self.place(x=0, y=0, relwidth=1, relheight=1)
+            self.lift()
+        except Exception:
+            return
+        try:                                  # 原版里 Backstage 上方那条选项卡整条收掉
+            self.studio.config(menu="")
+            self.studio.set_ribbon(False)
+        except Exception:
+            pass
+        self._select(item)
+        self.focus_set()
+
+    def close(self):
+        try:
+            self.place_forget()
+        except Exception:
+            pass
+        try:                                   # 原版 Word 返回后功能区还在，菜单栏不回来
+            self.studio.config(menu="")
+            self.studio.set_ribbon(True)
+        except Exception:
+            pass
+        for tab in getattr(self.studio, "docs", []):
+            try:
+                tab.focus_set()
+            except Exception:
+                break
+
+    def toggle(self):
+        if self.winfo_ismapped():
+            self.close()
+        else:
+            self.open(self.item or "新建")
+
+    # -- 选中项与右侧详情
+    def _select(self, key):
+        self.item = key
+        for k, (row, bar, lb) in self._rows.items():
+            self._paint(row, bar, lb, False)
+        self.title_lb.configure(text=key)
+        for w in self.body.winfo_children():
+            w.destroy()
+        builder = {
+            "新建": self._p_new, "打开": self._p_open,
+            "关闭当前选项卡": self._p_close_current, "关闭全部": self._p_close_all,
+            "保存": self._p_save, "全部保存": self._p_save_all,
+            "另存为": self._p_save_as, "导入": self._p_import,
+            "导出": self._p_export, "打印": self._p_print,
+        }.get(key)
+        if builder:
+            try:
+                builder()
+            except Exception as e:
+                tk.Label(self.body, text=f"{type(e).__name__}: {e}", bg="#FFFFFF",
+                         fg="#A4262C", font=("Segoe UI", 11), anchor="w").pack(anchor="w")
+
+    def _desc(self, text):
+        tk.Label(self.body, text=text, bg="#FFFFFF", fg="#605E5C", justify="left",
+                 wraplength=900, anchor="w", font=("Segoe UI", 12)).pack(anchor="w", pady=(4, 14))
+
+    def _button(self, text, fn):
+        b = tk.Button(self.body, text=text, command=fn, bg=self.ACCENT, fg="#FFFFFF",
+                      activebackground="#1F4E8C", activeforeground="#FFFFFF",
+                      relief="flat", padx=22, pady=9, cursor="hand2",
+                      font=("Segoe UI", 12))
+        b.pack(anchor="w", pady=(4, 0))
+        return b
+
+    # -- 各面板
+    def _p_new(self):
+        self._desc("在当前窗口内新建一个空白文档：可选画布尺寸、颜色模式与背景。\n"
+                   "尺寸上限按 PS 的习惯给到 30000px，模式沿用 8bit RGB / 灰度。")
+        self._button("新建文档…", lambda: (self.close(), self.studio.new_document()))
+
+    def _p_open(self):
+        self._desc("打开已有的 .psd / .psb。已经开着的同一路径会直接切到那个选项卡，不会重复加载。")
+        docs = [t for t in getattr(self.studio, "docs", []) if getattr(t, "path", None)]
+        if docs:
+            tk.Label(self.body, text="当前已打开", bg="#FFFFFF", fg="#1F1F1F", anchor="w",
+                     font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(4, 4))
+            for t in docs:
+                lb = tk.Label(self.body, text="· " + os.path.basename(t.path), bg="#FFFFFF",
+                              fg=self.ACCENT, anchor="w", cursor="hand2",
+                              font=("Segoe UI", 11))
+                lb.pack(anchor="w")
+                lb.bind("<Button-1>", lambda e, tt=t: (self.close(), self.studio.nb.select(tt)))
+        self._button("浏览文件…", lambda: (self.close(), self.studio.open_document()))
+
+    def _p_close_current(self):
+        self._desc("关闭当前选项卡。有未保存的改动时会先问要不要保存。")
+        self._button("关闭当前选项卡",
+                     lambda: (self.studio.close_current(), self.close()))
+
+    def _p_close_all(self):
+        self._desc("依次关闭所有选项卡；任何一个有未保存改动都会先问。")
+        self._button("关闭全部", lambda: (self.studio.close_all(), self.close()))
+
+    def _p_save(self):
+        self._desc("保存当前文档回原 .psd。没有路径的会转「另存为」。")
+        self._button("保存", lambda: (self.studio.save_current(), self.close()))
+
+    def _p_save_all(self):
+        self._desc("把所有有改动或没路径的文档挨个保存一遍。")
+        self._button("全部保存", lambda: (self.studio.save_all(), self.close()))
+
+    def _p_save_as(self):
+        self._desc("另存为一个新文件，原文件保持不动。")
+        self._button("另存为…",
+                     lambda: (self.studio.save_current(as_new=True), self.close()))
+
+    def _p_import(self):
+        self._desc("把外部图片导入当前文档，作为新图层落在画布上。")
+        self._button("导入…", lambda: (self.studio.import_current(), self.close()))
+
+    def _p_export(self):
+        self._desc("把当前合成图导出为 PNG / JPEG。")
+        self._button("导出…", lambda: (self.studio.export_current(), self.close()))
+
+    def _p_print(self):
+        self._desc("先把合成图渲染成 PDF，再交给系统打印通道（lp / termux-open）。")
+        self._button("打印…", lambda: (self.studio.print_current(), self.close()))
+
+
+# ---------------- Word 式功能区（RibbonBar） ----------------
+# 上一条是选项卡（编辑 / 图像 / 图层 / 选择 / 视图 / 滤镜 / 工具 / 窗口），
+# 下一条是该选项卡的命令区：按原菜单的分隔线分组成若干竖列，组间一条细分隔线，
+# 菜单栏不再常显 —— 「文件」不在这儿，它是文档标签条最左边那块（点开进 Backstage）。
+class RibbonBar(tk.Frame):
+    BG = "#F3F2F1"
+    BAR_BG = "#FFFFFF"
+    ACCENT = "#2B579A"
+    SEP = "#E1DFDD"
+    ROW_H = 3          # 每列最多叠几个按钮（再多的往右开新列）
+    SKIP = ("文件",)
+
+    def __init__(self, studio, menubar):
+        super().__init__(studio, bg=self.BG)
+        self.studio = studio
+        self._menus = {}
+        self._names = []
+        self.cur = None
+        self._hit = {}
+        self._hover = None
+        self.ctx = None                 # 上下文选项卡（选中对象才出现，如「图形工具 ▸ 文本/格式」）
+        self.ctx_cur = None
+        self._ctx_spec = {}
+        self._ctx_hit = {}
+        # 皮肤默认值（apply_tab_theme 会覆盖）：先按 Office 那套初始化，避免闪
+        self.HOVER_BG = "#E1DFDD"
+        self.TAB_FG = "#605E5C"
+        self.SEL_BG = "#FFFFFF"
+        self.SEL_FG = "#1F1F1F"
+        self.HLINE = "#EDEBE9"
+        self.INDICATOR = "#2B579A"
+        self.FILE_TAB = {"bg": "#2B579A", "fg": "#FFFFFF"}
+        self.FILE_W = 74
+        self.GROUP_LABEL = False
+        self.SMALL_ICONS = False
+        self.GROUP_INK = "#8A8886"
+        self.strip = tk.Canvas(self, height=32, bg=self.BAR_BG, highlightthickness=0)
+        self.strip.pack(fill="x")
+        self.panel = tk.Frame(self, bg=self.BG)
+        self.panel.pack(fill="x")
+        self.panel.pack_propagate(False)   # 高度自己定：不同页行数不同，让 panel 高度别跟着塌
+        self._max_h = 0                    # 所有页里最高的那个高度，切页时保持不变
+        self._page_cache = {}          # 每页命令区只建一次，切页只切显隐（消除切换闪屏）
+        self._ctx_cache = {}
+        self._cur_page = None
+        tk.Frame(self, bg=self.SEP, height=1).pack(fill="x")
+        self.strip.bind("<Button-1>", self._on_click)
+        self.strip.bind("<Motion>", self._on_motion)
+        self.strip.bind("<Leave>", lambda e: self._set_hover(None))
+        self.strip.bind("<Configure>", lambda e: self._draw())
+        self._collect(menubar)
+        if self._names:
+            self.show(self._names[0])
+
+    def set_theme(self, cfg):
+        """按「窗口 ▸ 选项卡主题」的配置换整块功能区皮肤（资源管理器 / Office 两套）。"""
+        if not cfg:
+            return
+        try:
+            self.BG = cfg.get("rib_frame", self.BG)
+            self.BAR_BG = cfg.get("rib_strip", self.BAR_BG)
+            self.ACCENT = cfg.get("rib_sel_fg", self.ACCENT)
+            self.SEP = cfg.get("rib_sep", self.SEP)
+            self.HOVER_BG = cfg.get("rib_hover", self.HOVER_BG)
+            self.TAB_FG = cfg.get("rib_tab_fg", self.TAB_FG)
+            self.SEL_BG = cfg.get("rib_sel_bg", self.SEL_BG)
+            self.SEL_FG = cfg.get("rib_sel_fg", self.SEL_FG)
+            self.HLINE = cfg.get("rib_hline", self.HLINE)
+            self.INDICATOR = cfg.get("rib_indicator")
+            self.FILE_TAB = cfg.get("rib_file", self.FILE_TAB)
+            self.FILE_W = cfg.get("rib_file_w", self.FILE_W)
+            self.SMALL_ICONS = cfg.get("rib_small_icons", False)
+            self.GROUP_LABEL = cfg.get("rib_group_label", self.GROUP_LABEL)
+            self.GROUP_INK = cfg.get("rib_group_ink", self.GROUP_INK)
+            self.configure(bg=self.BG)
+            self.strip.configure(bg=self.BAR_BG)
+            self.panel.configure(bg=self.BG)
+            # 换皮肤：按钮底色/图标都要重画，缓存作废，重建当前页
+            for p in list(self._page_cache.values()) + list(self._ctx_cache.values()):
+                try:
+                    p.destroy()
+                except Exception:
+                    pass
+            self._page_cache = {}
+            self._ctx_cache = {}
+            self._cur_page = None
+            self._max_h = 0
+            self.panel.configure(height=1)
+            self._draw()
+            if self.ctx_cur:
+                self.show_ctx(self.ctx_cur)
+            elif self.cur:
+                self.show(self.cur)
+            self.update_idletasks()
+        except Exception:                 # 换皮肤失败会整块功能区变白，别静默吞掉
+            import traceback
+            traceback.print_exc()
+
+    # -- 读菜单
+    def _collect(self, menubar):
+        try:
+            n = menubar.index("end")
+        except Exception:
+            return
+        for i in range(n + 1):
+            try:
+                if menubar.type(i) != "cascade":
+                    continue
+                label = menubar.entrycget(i, "label")
+                sub = menubar.entrycget(i, "menu")
+            except Exception:
+                continue
+            if label in self.SKIP:
+                continue
+            self._names.append(label)
+            try:
+                self._menus[label] = menubar.nametowidget(sub)
+            except Exception:
+                self._menus[label] = sub
+
+    # -- 选项卡条
+    def _draw(self):
+        c = self.strip
+        c.configure(bg=self.BAR_BG)
+        c.delete("all")
+        self._hit = {}
+        self._ctx_hit = {}
+        c.create_rectangle(0, 31, 4000, 32, fill=self.HLINE, outline="")   # 底部细线
+        x = 0
+        ft = self.FILE_TAB
+        if ft:                                          # 最左「文件」：实心块 + 白字
+            fw = self.FILE_W
+            c.create_rectangle(x, 0, x + fw, 32, fill=ft["bg"], outline="")
+            ff = _tkfont.Font(family="Segoe UI", size=10,
+                              weight="bold" if ft.get("bold") else "normal")
+            c.create_text(x + fw / 2, 16, text="文件", font=ff, fill=ft["fg"])
+            self._hit["\x00file"] = (x, x + fw)
+            x += fw + 6
+        for name in self._names:
+            sel = name == self.cur and not self.ctx_cur
+            f = _tkfont.Font(family="Segoe UI", size=10,
+                             weight="bold" if sel else "normal")
+            w = f.measure(name) + 26
+            if sel:
+                c.create_rectangle(x, 0, x + w, 32, fill=self.SEL_BG, outline="")
+            elif name == self._hover:
+                c.create_rectangle(x, 0, x + w, 32, fill=self.HOVER_BG, outline="")
+            c.create_text(x + w / 2, 16, text=name, font=f,
+                          fill=self.SEL_FG if sel else self.TAB_FG)
+            if sel and self.INDICATOR:                 # Office 主题：底部主题色指示线
+                c.create_rectangle(x + 10, 29, x + w - 10, 32, fill=self.INDICATOR, outline="")
+            self._hit[name] = (x, x + w)
+            x += w
+        if self.ctx:                                   # 上下文选项卡：竖线 + 灰标题 + 子标签
+            x += 10
+            c.create_line(x, 8, x, 26, fill=self.HLINE)
+            x += 8
+            f0 = _tkfont.Font(family="Segoe UI", size=9)
+            head = self.ctx["title"] + " ▸"
+            c.create_text(x, 16, text=head, anchor="w", font=f0, fill=self.TAB_FG)
+            x += f0.measure(head) + 4
+            for name in self.ctx["tabs"]:
+                sel = name == self.ctx_cur
+                f = _tkfont.Font(family="Segoe UI", size=10,
+                                 weight="bold" if sel else "normal")
+                w = f.measure(name) + 22
+                if sel:
+                    c.create_rectangle(x, 0, x + w, 32, fill=self.SEL_BG, outline="")
+                elif name == self._hover:
+                    c.create_rectangle(x, 0, x + w, 32, fill=self.HOVER_BG, outline="")
+                c.create_text(x + w / 2, 16, text=name, font=f,
+                              fill=self.SEL_FG if sel else self.TAB_FG)
+                if sel and self.INDICATOR:
+                    c.create_rectangle(x + 8, 29, x + w - 8, 32, fill=self.INDICATOR, outline="")
+                self._ctx_hit[name] = (x, x + w)
+                x += w
+
+    def _on_click(self, e):
+        fh = self._hit.get("\x00file")
+        if fh and fh[0] <= e.x <= fh[1]:               # 点「文件」→ 整窗文件页
+            try:
+                self.studio.toggle_backstage()
+            except Exception:
+                pass
+            return
+        for name, (x0, x1) in self._ctx_hit.items():
+            if x0 <= e.x <= x1:
+                self.show_ctx(name)
+                return
+        for name, (x0, x1) in self._hit.items():
+            if name == "\x00file":
+                continue
+            if x0 <= e.x <= x1:
+                self.show(name)
+                return
+
+    def _on_motion(self, e):
+        h = None
+        for name, (x0, x1) in self._ctx_hit.items():
+            if x0 <= e.x <= x1:
+                h = name
+                break
+        if h is None:
+            for name, (x0, x1) in self._hit.items():
+                if x0 <= e.x <= x1:
+                    h = name
+                    break
+        self._set_hover(h)
+
+    def _set_hover(self, h):
+        if h != self._hover:
+            self._hover = h
+            self.configure(cursor="hand2" if h else "")
+            self._draw()
+
+    # -- 命令区
+    def show(self, name):
+        """切选项卡：每页只构建一次，之后只切显隐。
+        老写法是「销毁 panel 全部子控件再重建」，切换瞬间功能区高度塌成 0 又撑开，
+        整窗跟着 relayout，画布也重画一遍 —— 看到的就是闪一下。"""
+        menu = self._menus.get(name)
+        if menu is None:
+            return
+        self.cur = name
+        self.ctx_cur = None            # 切普通选项卡：上下文组留着，但取消选中
+        self._draw()
+        page = self._page_cache.get(name)
+        if page is None:
+            page = self._build_page(name, menu)
+            self._page_cache[name] = page
+            self._fit_panel(page)
+        else:
+            self._sync_page(page, menu)      # 只同步 disabled/enabled，不动布局
+        # 用 place 叠放 + lift：先露出新的再撤掉旧的，切页过程中 panel 高度始终不塌，
+        # 主窗也就不会跟着 relayout（那才是「切一下闪一下」的真凶）。
+        page.place(x=0, y=0, relwidth=1)
+        page.lift()
+        prev = self._cur_page
+        if prev is not None and prev is not page:
+            prev.place_forget()
+        for p in self._ctx_cache.values():
+            try:
+                p.place_forget()
+            except Exception:
+                pass
+        self._cur_page = page
+
+    def _fit_panel(self, page):
+        """panel 高度取所有页的最大值，切页不再改高度。"""
+        self.update_idletasks()
+        try:
+            h = page.winfo_reqheight()
+        except Exception:
+            return
+        if h > self._max_h:
+            self._max_h = h
+            self.panel.configure(height=h)
+
+    def _build_page(self, name, menu):
+        """构建某一页的命令区（只做一次），顺手记下每个按钮对应的菜单项号。"""
+        page = tk.Frame(self.panel, bg=self.BG)
+        row = tk.Frame(page, bg=self.BG)
+        row.pack(fill="x", padx=8, pady=(5, 4), anchor="w")
+        titles = list(getattr(menu, "_group_titles", []) or [])
+        btns = {}                      # label -> (按钮, 菜单项号)
+        for gi, grp in enumerate(self._groups(menu)):
+            if not grp:
+                continue
+            if gi:
+                tk.Frame(row, bg=self.SEP, width=1).pack(side="left", fill="y", padx=6)
+            # 每组：上面按钮，下面一行居中灰色组名（资源管理器主题最标志的那排小字）
+            g = tk.Frame(row, bg=self.BG)
+            g.pack(side="left", fill="y")
+            gb = tk.Frame(g, bg=self.BG)
+            gb.pack(side="top")
+            rest = grp
+            if len(grp) > 1 and not self.SMALL_ICONS:   # Word 那种大图标主按钮；资源管理器没有
+                big = self._btn(gb, menu, grp[0], big=True)
+                if big is not None:
+                    big.pack(side="left", fill="y", padx=(2, 6))
+                    btns[big.cget("text")] = (big, grp[0])
+                rest = grp[1:]
+            if self.SMALL_ICONS and rest:
+                # 资源管理器：小图标在上、文字在下，竖着叠 3 个一列
+                for ci in range(0, len(rest), self.ROW_H):
+                    col = tk.Frame(gb, bg=self.BG)
+                    col.pack(side="left", anchor="n")
+                    for idx in rest[ci:ci + self.ROW_H]:
+                        b = self._btn(col, menu, idx, small_top=True)
+                        if b is not None:
+                            b.pack(fill="x", pady=0)
+                            btns[b.cget("text")] = (b, idx)
+                rest = []
+            for ci in range(0, len(rest), self.ROW_H):
+                col = tk.Frame(gb, bg=self.BG)
+                col.pack(side="left", anchor="n")
+                for idx in rest[ci:ci + self.ROW_H]:
+                    b = self._btn(col, menu, idx)
+                    if b is not None:
+                        b.pack(fill="x", pady=1)
+                        btns[b.cget("text")] = (b, idx)
+            if self.GROUP_LABEL and gi < len(titles) and titles[gi]:
+                tk.Label(g, text=titles[gi], bg=self.BG, fg=self.GROUP_INK,
+                         font=("Segoe UI", 9)).pack(side="top", pady=(2, 0))
+        page._psd_btns = btns
+        return page
+
+    def _sync_page(self, page, menu):
+        """页面是缓存的，按钮的可用状态可能已经变了（比如没选中图层），这里补一下。"""
+        for label, (btn, idx) in getattr(page, "_psd_btns", {}).items():
+            try:
+                st = menu.entrycget(idx, "state") or "normal"
+            except Exception:
+                continue
+            try:
+                if str(btn.cget("state")) != st:
+                    btn.configure(state=st, cursor=("hand2" if st != "disabled" else ""))
+            except Exception:
+                pass
+
+    # -- 上下文选项卡
+    def show_context(self, title, tabs):
+        """tabs = [(子标签名, 命令组列表)]，命令组 = [[(label, 图标语义, 回调), ...], ...]"""
+        names = [n for n, _ in tabs]
+        if self.ctx and self.ctx["title"] == title and self.ctx["tabs"] == names:
+            self._ctx_spec = dict(tabs)          # 同一组再进一次：不重建，避免闪屏
+            return
+        self.ctx = {"title": title, "tabs": names}
+        self._ctx_spec = dict(tabs)
+        if self.ctx_cur not in self._ctx_spec:
+            self.ctx_cur = self.ctx["tabs"][0]
+        self._draw()
+        self.show_ctx(self.ctx_cur)
+
+    def hide_context(self):
+        if not self.ctx:
+            return
+        self.ctx = None
+        self.ctx_cur = None
+        self._ctx_spec = {}
+        self._draw()
+        if self.cur:
+            self.show(self.cur)
+
+    def show_ctx(self, name):
+        if not self.ctx or name not in self._ctx_spec:
+            return
+        self.ctx_cur = name
+        self._draw()
+        self._show_spec(self._ctx_spec[name])
+
+    def _show_spec(self, groups):
+        key = self.ctx_cur
+        page = self._ctx_cache.get(key)
+        if page is None:
+            page = tk.Frame(self.panel, bg=self.BG)
+            row = tk.Frame(page, bg=self.BG)
+            row.pack(fill="x", padx=8, pady=5, anchor="w")
+            self._build_spec_row(row, groups)
+            self._ctx_cache[key] = page
+            self._fit_panel(page)
+        page.place(x=0, y=0, relwidth=1)
+        page.lift()
+        for p in self._page_cache.values():
+            try:
+                p.place_forget()
+            except Exception:
+                pass
+        for k, p in self._ctx_cache.items():
+            if p is not page:
+                try:
+                    p.place_forget()
+                except Exception:
+                    pass
+
+    def _build_spec_row(self, row, groups):
+        for gi, grp in enumerate(groups):
+            if not grp:
+                continue
+            if gi:
+                tk.Frame(row, bg=self.SEP, width=1).pack(side="left", fill="y", padx=6)
+            g = tk.Frame(row, bg=self.BG)
+            g.pack(side="left", fill="y")
+            rest = grp
+            if len(grp) > 1:
+                b = self._spec_btn(g, grp[0], big=True)
+                if b is not None:
+                    b.pack(side="left", fill="y", padx=(2, 6))
+                rest = grp[1:]
+            for ci in range(0, len(rest), self.ROW_H):
+                col = tk.Frame(g, bg=self.BG)
+                col.pack(side="left", anchor="n")
+                for item in rest[ci:ci + self.ROW_H]:
+                    b = self._spec_btn(col, item)
+                    if b is not None:
+                        b.pack(fill="x", pady=1)
+
+    def _spec_btn(self, parent, item, big=False):
+        label, kind, cmd = item
+        size = ICO.BIG if big else ICO.SMALL
+        ic = ICO.icon_kind(kind if kind != "auto" else ICO.kind_of(label), size, self.BAR_BG)
+        b = tk.Button(parent, text=label, image=ic, compound=("top" if big else "left"),
+                      font=("Segoe UI", 11 if big else 10), relief="flat",
+                      bg=self.BAR_BG, fg=self.SEL_FG, activebackground=self.HOVER_BG,
+                      activeforeground=self.SEL_FG, anchor="center",
+                      padx=(8 if big else 7), pady=(3 if big else 2),
+                      cursor="hand2", command=cmd)
+        return b
+
+    def _groups(self, menu):
+        """按菜单里的分隔线切组，每组铺一竖列。"""
+        groups, cur = [], []
+        try:
+            n = menu.index("end")
+        except Exception:
+            return groups
+        for i in range(n + 1):
+            try:
+                if menu.type(i) == "separator":
+                    if cur:
+                        groups.append(cur)
+                        cur = []
+                    continue
+            except Exception:
+                continue
+            cur.append(i)
+        if cur:
+            groups.append(cur)
+        return groups
+
+    def _btn(self, col, menu, idx, big=False, small_top=False):
+        try:
+            label = menu.entrycget(idx, "label")
+            state = menu.entrycget(idx, "state")
+            kind = menu.type(idx)
+        except Exception:
+            return None
+        size = ICO.BIG if big else ICO.SMALL
+        ic = ICO.icon(label, size, self.BAR_BG)
+        if kind == "cascade" and ICO.kind_of(label) == "dot":
+            ic = ICO.icon_kind("submenu", size, self.BAR_BG)      # 类别按钮：点开有子菜单
+        top = big or small_top
+        b = tk.Button(col, text=label, image=ic,
+                      compound=("top" if top else "left"),
+                      font=("Segoe UI", 10 if big else (9 if small_top else 10)), relief="flat",
+                      bg=self.BAR_BG, fg=self.SEL_FG, activebackground=self.HOVER_BG,
+                      activeforeground=self.SEL_FG, anchor="center",
+                      padx=(8 if big else (6 if small_top else 7)),
+                      pady=(3 if big else (1 if small_top else 2)),
+                      state=state, cursor=("hand2" if state != "disabled" else ""))
+        if kind == "cascade":                  # 子菜单（排列 / 工作区 / 选项卡主题 / 面板…）
+            try:
+                sub = menu.nametowidget(menu.entrycget(idx, "menu"))
+            except Exception:
+                sub = None
+            if sub is not None:
+                # 子菜单：延迟一拍再弹、并往下让开鼠标。X11 上 tk_popup 会立刻把指针
+                # 压住的那一项当成选中，抬手的残余事件就把第一项给“自动点了”。
+                b.configure(command=lambda s=sub, bb=b: pop_menu_at(
+                    s, bb.winfo_rootx(), bb.winfo_rooty() + bb.winfo_height()))
+        else:
+            b.configure(command=lambda m=menu, i=idx, lb=label: _invoke_by_label(m, i, lb))
+        b._psd_idx = idx
+        return b
+
+
+# ---------- 自绘标题栏 + 快捷访问工具栏 ----------
+
+class TitleBar(tk.Frame):
+    """先把系统窗体主题屏蔽掉（overrideredirect），再自己画一条标题栏：
+       左：应用图标 + 快捷访问工具栏(QAT)；中：文档名 — 软件名 [兼容模式]；右：最小化/最大化/关闭。
+    """
+    H = 42
+    BG = "#FFFFFF"
+    HOVER = "#E9E8E7"
+    CLOSE = "#E81123"
+    INK = "#1F1F1F"
+    MUTED = "#605E5C"
+    ACCENT = "#2B579A"
+    SEP = "#E1DFDD"
+    FAM = "Segoe UI"
+
+    def __init__(self, studio):
+        super().__init__(studio, bg=self.BG, height=self.H, bd=0, highlightthickness=0)
+        self.studio = studio
+        self.pack_propagate(False)
+        self._maxed = False
+        self._norm = None
+        self._drag = None
+        self._shown = {"save": True, "undo": True, "redo": True, "print": True}
+        self._qat = {}
+
+        left = tk.Frame(self, bg=self.BG)
+        left.pack(side="left", fill="y")
+        self.logo = tk.Label(left, text="Ps", bg=self.ACCENT, fg="#FFFFFF",
+                             font=(self.FAM, 11, "bold"), padx=4, pady=0)
+        self.logo.pack(side="left", padx=(10, 8), pady=11)
+
+        spec = (("save", "保存 (Ctrl+S)", self._save),
+                ("undo", "撤销 (Ctrl+Z)", self._undo),
+                ("redo", "重做 (Ctrl+Shift+Z)", self._redo),
+                ("print", "快速打印 (Ctrl+P)", self._print))
+        for kind, tip, cmd in spec:
+            b = tk.Label(left, bg=self.BG, bd=0, image=ICO.icon_kind(kind, 26, self.BG))
+            b.pack(side="left", padx=2, pady=5)
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            self._hover(b, tip)
+            self._qat[kind] = b
+
+        self.more = tk.Label(left, text="▾", bg=self.BG, fg=self.MUTED, font=(self.FAM, 10), padx=5)
+        self.more.pack(side="left", padx=(2, 0))
+        self.more.bind("<Button-1>", self._on_more)
+        self._hover(self.more)
+
+        right = tk.Frame(self, bg=self.BG)
+        right.pack(side="right", fill="y")
+        self.b_close = self._wbtn(right, "✕", self._close, close=True)
+        self.b_max = self._wbtn(right, "□", self._toggle_max)
+        self.b_min = self._wbtn(right, "—", self._minimize)
+
+        self.mid = tk.Frame(self, bg=self.BG)
+        self.mid.pack(side="left", fill="both", expand=True)
+        self.lbl = tk.Label(self.mid, text="(未打开文档) — PhotoForge [兼容模式]",
+                            bg=self.BG, fg=self.INK, font=(self.FAM, 11))
+        self.lbl.place(relx=0.5, rely=0.5, anchor="center")
+
+        tk.Frame(self, bg=self.SEP, height=1).pack(side="bottom", fill="x")
+
+        for w in (self, self.mid, self.lbl, left, self.logo):
+            w.bind("<Button-1>", self._press)
+            w.bind("<B1-Motion>", self._drag_move)
+            w.bind("<ButtonRelease-1>", self._release)
+        self.lbl.bind("<Double-Button-1>", lambda e: self._toggle_max())
+
+    # -- 外观
+    def _hover(self, w, tip=None):
+        w.bind("<Enter>", lambda e: w.configure(bg=self.HOVER))
+        w.bind("<Leave>", lambda e: w.configure(bg=self.BG))
+
+    def _wbtn(self, parent, text, cmd, close=False):
+        b = tk.Label(parent, text=text, bg=self.BG, fg=self.INK, font=(self.FAM, 12), width=3)
+        b.pack(side="right", fill="y")
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.configure(bg=self.CLOSE if close else self.HOVER,
+                                                fg="#FFFFFF" if close else self.INK))
+        b.bind("<Leave>", lambda e: b.configure(bg=self.BG, fg=self.INK))
+        return b
+
+    def set_caption(self, doc_name=None, app_name="PhotoForge", compat=True):
+        txt = f"{doc_name or '(未打开文档)'} — {app_name}"
+        if compat:
+            txt += " [兼容模式]"
+        self.lbl.configure(text=txt)
+
+    def set_compat(self, on=True):
+        self.set_caption(getattr(self, "_doc", None), compat=on)
+
+    # -- 拖动 / 最大化
+    def _press(self, e):
+        if self._maxed:
+            self._drag = None
+            return
+        self._drag = (e.x_root, e.y_root, self.studio.winfo_x(), self.studio.winfo_y())
+        try:
+            self.studio.set_drag_freeze(True)     # 拖动期间先藏画布大图，避免一路拖影
+        except Exception:
+            pass
+
+    def _drag_move(self, e):
+        if not self._drag:
+            return
+        dx = e.x_root - self._drag[0]
+        dy = e.y_root - self._drag[1]
+        # 节流：间隔太短的重建排不进 X 服务器，反而越拖越脏
+        now = time.time()
+        if now - getattr(self, "_last_move", 0) < 0.05:
+            return
+        self._last_move = now
+        # 钳一下：别把窗口拖到屏幕外，至少留 160px 宽 + 一整条标题栏可见
+        sw = self.studio.winfo_screenwidth()
+        sh = self.studio.winfo_screenheight()
+        w = self.studio.winfo_width() or 800
+        x = min(max(self._drag[2] + dx, -(w - 160)), max(0, sw - 160))
+        y = min(max(self._drag[3] + dy, 0), max(0, sh - 48))
+        self.studio.geometry(f"+{x}+{y}")
+
+    def _release(self, e):
+        self._drag = None
+        try:
+            self.studio.set_drag_freeze(False)
+        except Exception:
+            pass
+
+    def _toggle_max(self):
+        sw, sh = self.studio.winfo_screenwidth(), self.studio.winfo_screenheight()
+        if self._maxed:
+            self.studio.geometry(self._norm or f"{sw - 40}x{sh - 80}+20+40")
+            self._maxed = False
+            self.b_max.configure(text="□")
+        else:
+            self._norm = self.studio.geometry()
+            self.studio.geometry(f"{sw}x{sh}+0+0")
+            self._maxed = True
+            self.b_max.configure(text="❐")
+
+    def _minimize(self):
+        """普通窗口模式：直接交给 WM 最小化就行。"""
+        try:
+            self.studio.iconify()
+        except Exception:
+            try:
+                self.studio.withdraw()
+            except Exception:
+                pass
+
+    def _close(self):
+        self.studio.quit_app()
+
+    # -- QAT 动作
+    def _tab(self):
+        try:
+            return self.studio.current()
+        except Exception:
+            return None
+
+    def _save(self):
+        self.studio.save_current()
+
+    def _undo(self):
+        t = self._tab()
+        if t is not None:
+            EDU.do_undo(t)
+
+    def _redo(self):
+        t = self._tab()
+        if t is not None:
+            EDU.do_redo(t)
+
+    def _print(self):
+        self.studio.print_current()
+
+    def _on_more(self, e):
+        m = tk.Menu(self, tearoff=0)
+        names = (("save", "保存"), ("undo", "撤销"), ("redo", "重做"), ("print", "快速打印"))
+        for kind, name in names:
+            m.add_checkbutton(label=name, onvalue=True, offvalue=False,
+                              variable=tk.BooleanVar(value=self._shown[kind]),
+                              command=lambda k=kind: self._toggle_item(k))
+        m.add_separator()
+        m.add_command(label="只在标题栏保留图标（隐藏文字）", command=lambda: self.studio.status("快捷访问工具栏：图标模式"))
+        pop_menu_at(m, e.x_root, e.y_root)
+
+    def _toggle_item(self, kind):
+        self._shown[kind] = not self._shown[kind]
+        w = self._qat[kind]
+        if self._shown[kind]:
+            w.pack(side="left", padx=1, pady=6)
+        else:
+            w.pack_forget()

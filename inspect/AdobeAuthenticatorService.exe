@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""AdobeAuthenticatorService.exe —— 仿 Adobe「正版软件完整性服务」弹窗的实时拦截模块
+
+样式取自 Adobe Genuine Software Integrity Service 的经典提示框：
+顶部 Adobe 红条 + 白底正文 + 大红叉 + 「立即卸载」主按钮。
+
+行为：
+  · 每 3 秒扫一遍本机有没有 Adobe 系产品（Android 包名 / 桌面安装目录 /
+    可执行文件 / Wine 里的 Windows 版）
+  · 一旦命中就弹出**模态**对话框，主窗口被 grab 住，不点按钮动不了
+  · 命中消失后弹窗自动关闭（实时）
+  · 开发调试可关：环境变量 PSDSTUDIO_NO_ADOBE_CHECK=1 或命令行 --no-adobe-check
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import queue
+import threading
+import tkinter as tk
+
+ADOBE_RED = "#FA0F00"
+
+# Android 包名 → 产品中文名
+ANDROID_MAP = {
+    "com.adobe.premiere": "Premiere",
+    "com.adobe.premiererush": "Premiere Rush",
+    "com.adobe.psmobile": "Photoshop Express",
+    "com.adobe.photoshop.camera": "Photoshop Camera",
+    "com.adobe.lrmobile": "Lightroom",
+    "com.adobe.reader": "Acrobat Reader",
+    "com.adobe.scan.android": "Adobe Scan",
+    "com.adobe.cc": "Creative Cloud",
+    "com.adobe.fresco": "Fresco",
+    "com.adobe.creativeapps.draw": "Illustrator Draw",
+    "com.adobe.illustrator.draw": "Illustrator Draw",
+    "com.adobe.spark.post": "Spark",
+    "com.adobe.premiererush.videoeditor": "Premiere Rush",
+    "com.adobe.express": "Adobe Express",
+}
+
+FS_PATTERNS = [
+    # macOS
+    "/Applications/Adobe*",
+    "/Library/Application Support/Adobe",
+    "/Library/Preferences/com.adobe*.plist",
+    "/Library/LaunchAgents/com.adobe*.plist",
+    "/Library/LaunchDaemons/com.adobe*.plist",
+    "~/Library/Application Support/Adobe",
+    "~/Library/LaunchAgents/com.adobe*.plist",
+    # Windows（ProgramFiles 变量另算）
+    "/Program Files/Adobe*",
+    "/Program Files (x86)/Adobe*",
+    "/ProgramData/Adobe*",
+    # Linux / Termux / Wine
+    "/opt/Adobe*", "/opt/adobe*",
+    "/usr/lib/adobe*", "/usr/local/Adobe*", "/usr/share/adobe*",
+    "~/.adobe", "~/.Adobe", "~/.config/adobe",
+    "~/.wine/drive_c/Program Files/Adobe*",
+    "~/.wine/drive_c/Program Files (x86)/Adobe*",
+]
+
+EXE_NAMES = ("photoshop", "illustrator", "acrobat", "indesign",
+             "aftereffects", "premiere", "lightroom", "adobe")
+
+WIN_EXE = ("Photoshop.exe", "Illustrator.exe", "Acrobat.exe", "InDesign.exe",
+           "After Effects.exe", "Premiere Pro.exe", "Lightroom.exe",
+           "Adobe Creative Cloud.exe", "Adobe Creative Cloud Experience.exe")
+
+
+def _android_packages():
+    out = ""
+    for cmd in (["pm", "list", "packages"], ["cmd", "package", "list", "packages"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            if r.returncode == 0 and "package:" in r.stdout:
+                out = r.stdout
+                break
+        except Exception:
+            continue
+    hits = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("package:"):
+            continue
+        pkg = line.split(":", 1)[1].strip()
+        if pkg.lower().startswith("com.adobe"):
+            hits.append(("Android 应用", ANDROID_MAP.get(pkg, pkg)))
+    return hits
+
+
+def _fs_hits(patterns=None):
+    hits, seen = [], set()
+
+    def add(kind, path):
+        if path not in seen and os.path.exists(path):
+            seen.add(path)
+            hits.append((kind, path))
+
+    for pat in (patterns or FS_PATTERNS):
+        for p in glob.glob(os.path.expanduser(pat)):
+            add("安装目录", p)
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"):
+        root = os.environ.get(env)
+        if root:
+            for p in glob.glob(os.path.join(root, "Adobe*")):
+                add("安装目录", p)
+    for root in _extra_roots():
+        for p in glob.glob(os.path.join(root, "Adobe*")):
+            add("安装目录", p)
+    return hits
+
+
+def _extra_roots():
+    """PSDSTUDIO_ADOBE_PATHS 里再挂几个自定义扫描根（D 盘、移动硬盘等）。"""
+    raw = os.environ.get("PSDSTUDIO_ADOBE_PATHS", "")
+    return [os.path.expanduser(x) for x in raw.split(os.pathsep) if x.strip()]
+
+
+def _exe_hits():
+    hits = []
+    for name in EXE_NAMES:
+        p = shutil.which(name)
+        if p:
+            hits.append(("可执行程序", p))
+    return hits
+
+
+def _walk_win_exe(root):
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        depth = dirpath[len(root):].count(os.sep)
+        if depth > 3:
+            dirnames[:] = []
+            continue
+        for f in filenames:
+            if f in WIN_EXE:
+                hits.append(("可执行程序", os.path.join(dirpath, f)))
+    return hits
+
+
+def _windows_file_hits():
+    if not sys.platform.startswith("win"):
+        return []
+    roots = []
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        v = os.environ.get(env)
+        if v:
+            roots.append(v)
+    roots += _extra_roots()
+    hits = []
+    for r in roots:
+        for adobe in glob.glob(os.path.join(r, "Adobe*")):
+            hits += _walk_win_exe(adobe)
+    return hits
+
+
+UNINSTALL_KEYS = [
+    ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+]
+
+
+def _windows_registry_hits(winreg=None):
+    """枚举卸载表 + HKLM/HKCU\\SOFTWARE\\Adobe 主键。"""
+    if not sys.platform.startswith("win"):
+        return []
+    if winreg is None:
+        try:
+            import winreg as _w
+            winreg = _w
+        except Exception:
+            return []
+    hits = []
+    hives = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+    for hive_name, sub in UNINSTALL_KEYS:
+        try:
+            key = winreg.OpenKey(hives[hive_name], sub)
+        except Exception:
+            continue
+        try:
+            i = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(key, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    sk = winreg.OpenKey(key, name)
+                    try:
+                        display, _ = winreg.QueryValueEx(sk, "DisplayName")
+                    finally:
+                        winreg.CloseKey(sk)
+                except Exception:
+                    continue
+                if display and "adobe" in str(display).lower():
+                    hits.append(("已安装程序", str(display)))
+        finally:
+            try:
+                winreg.CloseKey(key)
+            except Exception:
+                pass
+    for hive_name in ("HKLM", "HKCU"):
+        try:
+            key = winreg.OpenKey(hives[hive_name], r"SOFTWARE\Adobe")
+            winreg.CloseKey(key)
+            hits.append(("注册表", hive_name + r"\SOFTWARE\Adobe"))
+        except Exception:
+            pass
+    return hits
+
+
+def _windows_service_hits(winreg=None):
+    """Adobe Genuine Monitor Service / AGSService —— 装了它基本等于装了全家桶。"""
+    if not sys.platform.startswith("win"):
+        return []
+    if winreg is None:
+        try:
+            import winreg as _w
+            winreg = _w
+        except Exception:
+            return []
+    hits = []
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SYSTEM\CurrentControlSet\Services")
+    except Exception:
+        return hits
+    try:
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(key, i)
+            except OSError:
+                break
+            i += 1
+            if "adobe" in name.lower() or name.lower().startswith("ags"):
+                hits.append(("系统服务", name))
+    finally:
+        try:
+            winreg.CloseKey(key)
+        except Exception:
+            pass
+    return hits
+
+
+def _mac_pkg_hits():
+    """pkgutil 收据：com.adobe.* 装过就一定留收据。"""
+    if sys.platform != "darwin" or not shutil.which("pkgutil"):
+        return []
+    try:
+        r = subprocess.run(["pkgutil", "--pkgs"], capture_output=True, text=True, timeout=6)
+    except Exception:
+        return []
+    hits = []
+    for line in r.stdout.splitlines():
+        p = line.strip()
+        if p.lower().startswith("com.adobe"):
+            hits.append(("安装包收据", p))
+    return hits
+
+
+def _mac_app_hits():
+    """Spotlight 查 bundle id，兜住改过名的 .app。"""
+    if sys.platform != "darwin" or not shutil.which("mdfind"):
+        return []
+    try:
+        r = subprocess.run(["mdfind", "kMDItemCFBundleIdentifier == 'com.adobe.*'"],
+                           capture_output=True, text=True, timeout=8)
+    except Exception:
+        return []
+    # Spotlight 条件写的是 com.adobe.*，但结果里再兜一层，避免误报
+    return [("应用程序", p.strip()) for p in r.stdout.splitlines()
+            if p.strip() and "adobe" in p.lower()]
+
+
+def _dedup(hits):
+    seen, out = set(), []
+    for kind, name in hits:
+        key = (kind, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+def detect():
+    """返回 [(类别, 名称), ...]，空列表表示没装 Adobe。"""
+    hits = []
+    for fn in (_android_packages, _fs_hits, _exe_hits, _windows_file_hits,
+               _windows_registry_hits, _windows_service_hits,
+               _mac_pkg_hits, _mac_app_hits):
+        try:
+            hits += fn()
+        except Exception:
+            pass
+    return _dedup(hits)
+
+
+class AdobeDialog(tk.Toplevel):
+    """仿 AGSS 弹窗：红条 + 白底 + 大红叉 + 立即卸载。"""
+
+    def __init__(self, master, hits, on_later=None, on_uninstall=None):
+        super().__init__(master)
+        self.title("Adobe 正版软件完整性服务")
+        self.configure(bg="#f7f7f7")
+        self.resizable(False, False)
+        self.transient(master)
+        self.on_later = on_later
+        self.on_uninstall = on_uninstall
+        self._alive = True
+
+        w, h = 520, 300
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{w}x{h}+{(sw - w)//2}+{(sh - h)//3}")
+
+        # 顶部红条
+        bar = tk.Frame(self, bg=ADOBE_RED, height=46)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        tk.Label(bar, text="Adobe 正版软件完整性服务", bg=ADOBE_RED, fg="white",
+                 font=("TkDefaultFont", 13, "bold")).pack(side="left", padx=14)
+        tk.Label(bar, text="?", bg=ADOBE_RED, fg="white",
+                 font=("TkDefaultFont", 14, "bold")).pack(side="right", padx=14)
+
+        body = tk.Frame(self, bg="#ffffff")
+        body.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+
+        mark = tk.Canvas(body, width=72, height=72, bg="#ffffff", highlightthickness=0)
+        mark.create_oval(6, 6, 66, 66, outline=ADOBE_RED, width=5)
+        mark.create_line(24, 24, 48, 48, fill=ADOBE_RED, width=5, capstyle="round")
+        mark.create_line(48, 24, 24, 48, fill=ADOBE_RED, width=5, capstyle="round")
+        mark.pack(side="left", padx=(22, 6), pady=(20, 0), anchor="n")
+
+        txt = tk.Frame(body, bg="#ffffff")
+        txt.pack(side="left", fill="both", expand=True, padx=(6, 20), pady=(18, 0))
+
+        tk.Label(txt, text="检测到你的计算机安装了 Adobe 系产品", bg="#ffffff",
+                 fg="#1a1a1a", font=("TkDefaultFont", 15, "bold"), anchor="w",
+                 justify="left", wraplength=360).pack(anchor="w")
+        tk.Label(txt, text="请立即卸载，否则本产品将无法继续使用！", bg="#ffffff",
+                 fg="#1a1a1a", font=("TkDefaultFont", 12), anchor="w",
+                 justify="left", wraplength=360).pack(anchor="w", pady=(8, 0))
+
+        if hits:
+            lines = []
+            for kind, name in hits[:3]:
+                lines.append(f"· {kind}：{name}")
+            if len(hits) > 3:
+                lines.append(f"· 另有 {len(hits) - 3} 处")
+            tk.Label(txt, text="检测结果\n" + "\n".join(lines), bg="#ffffff", fg="#777777",
+                     font=("TkDefaultFont", 9), anchor="w", justify="left",
+                     wraplength=360).pack(anchor="w", pady=(10, 0))
+
+        btns = tk.Frame(self, bg="#f7f7f7")
+        btns.pack(fill="x")
+        self.uninstall_btn = tk.Button(btns, text="立即卸载", bg=ADOBE_RED, fg="white",
+                                       activebackground="#d10d00", activeforeground="white",
+                                       font=("TkDefaultFont", 11, "bold"), bd=0,
+                                       padx=26, pady=7, cursor="hand2",
+                                       command=self._uninstall)
+        self.uninstall_btn.pack(side="right", padx=(8, 16), pady=12)
+        self.later_btn = tk.Button(btns, text="稍后提醒", bg="#e6e6e6", fg="#333333",
+                                   activebackground="#d8d8d8", font=("TkDefaultFont", 11),
+                                   bd=0, padx=18, pady=7, cursor="hand2",
+                                   command=self._later)
+        self.later_btn.pack(side="right", pady=12)
+
+        tk.Label(self, text="Adobe Genuine Software Integrity Service · 仿制提示框",
+                 bg="#f7f7f7", fg="#9a9a9a", font=("TkDefaultFont", 8)).pack(pady=(0, 6))
+
+        self.protocol("WM_DELETE_WINDOW", self._later)
+        self.bind("<Escape>", lambda e: self._later())
+        self.after(80, self._take_focus)
+
+    def _take_focus(self):
+        try:
+            self.lift()
+            self.focus_force()
+            self.grab_set()          # 模态：拦掉主窗口的所有输入
+        except Exception:
+            pass
+
+    def _uninstall(self):
+        self.grab_release()
+        self.destroy()
+        if self.on_uninstall:
+            self.on_uninstall()
+
+    def _later(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
+        if self.on_later:
+            self.on_later()
+
+
+class AdobeGuard:
+    """后台轮询 + 弹窗管理。"""
+
+    def __init__(self, studio, interval=3.0, on_uninstall=None):
+        self.studio = studio
+        self.interval = max(1.0, float(interval))
+        self.on_uninstall = on_uninstall
+        self.dialog = None
+        self.hits = []
+        self._busy = False
+        self._snooze_until = 0.0
+        self._stopped = False
+        self._q = queue.Queue()     # 子线程只往队列里塞结果，绝不碰 Tk
+
+    # ---------- 生命周期 ----------
+    def start(self):
+        self._tick()
+
+    def stop(self):
+        self._stopped = True
+
+    # ---------- 轮询 ----------
+    def _tick(self):
+        if self._stopped:
+            return
+        try:
+            if not self.studio.winfo_exists():
+                return
+        except Exception:
+            return
+        # 主线程消费子线程结果（启动期 mainloop 还没跑时 after(0) 会抛
+        # RuntimeError，旧写法会把 _busy 永久卡住，导致再也不弹）
+        try:
+            while True:
+                hits = self._q.get_nowait()
+                self._apply(hits)
+        except queue.Empty:
+            pass
+        if not self._busy:
+            self._busy = True
+            threading.Thread(target=self._scan, daemon=True).start()
+        self.studio.after(int(self.interval * 1000), self._tick)
+
+    def _scan(self):
+        try:
+            hits = detect()
+        except Exception:
+            hits = []
+        self._q.put(hits)
+
+    # ---------- 结果处理（主线程） ----------
+    def _apply(self, hits):
+        self._busy = False
+        try:
+            if not self.studio.winfo_exists():
+                return
+        except Exception:
+            return
+        self.hits = hits
+        import time as _t
+        if hits:
+            if self.dialog is not None:
+                return
+            if _t.time() < self._snooze_until:
+                return
+            self._open(hits)
+        else:
+            if self.dialog is not None:
+                self._close_quietly()
+                self.studio.status("Adobe 系产品已不存在，拦截解除")
+
+    def _open(self, hits):
+        try:
+            self.dialog = AdobeDialog(self.studio, hits,
+                                      on_later=self._on_later,
+                                      on_uninstall=self._on_uninstall)
+        except Exception as e:
+            self.dialog = None
+            self.studio.status(f"拦截弹窗打开失败：{type(e).__name__}: {e}")
+
+    def _close_quietly(self):
+        d, self.dialog = self.dialog, None
+        if d is not None:
+            try:
+                d.grab_release()
+                d.destroy()
+            except Exception:
+                pass
+
+    def _on_later(self):
+        self.dialog = None
+        import time as _t
+        self._snooze_until = _t.time() + 10.0   # 10 秒后再弹，仍算拦截中
+        self.studio.status("已检测到 Adobe 系产品：请卸载后继续使用（10 秒后再次提示）")
+
+    def _on_uninstall(self):
+        self.dialog = None
+        if is_android():
+            self.studio.status("正在卸载 Adobe 系产品…")
+            threading.Thread(target=self._android_uninstall, daemon=True).start()
+            return
+        self.studio.status("请到系统「设置 → 应用」里卸载 Adobe 系产品，然后重新启动本产品")
+        open_uninstall_page()
+
+    def _android_uninstall(self):
+        """后台线程：pm → Shizuku → adb 逐级试，结果回主线程。"""
+        pkgs = android_adobe_packages()
+        if not pkgs:
+            import time as _t
+            self._snooze_until = _t.time() + 60.0
+            try:
+                self.studio.after(0, lambda: self.studio.status(
+                    "只检出 Adobe 目录/文件残留，本机没有可卸载的 com.adobe.* 包"))
+            except Exception:
+                pass
+            open_uninstall_page()
+            return
+        ok, report = android_uninstall(pkgs)
+        log_path = os.path.expanduser("~/AdobeAuthenticatorService.uninstall.log")
+        try:
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(report) + "\n")
+        except Exception:
+            pass
+        if ok:
+            msg = f"已卸载 Adobe 系产品，拦截解除（详情 {log_path}）"
+        else:
+            import time as _t
+            self._snooze_until = _t.time() + 60.0
+            open_app_details(pkgs[0])
+            msg = "pm 无权卸载，已打开应用详情页，点「卸载」即可"
+        try:
+            self.studio.after(0, lambda: self.studio.status(msg))
+        except Exception:
+            pass
+
+
+def is_android():
+    """Termux/Android 判定，别依赖 PATH 里的 pm。"""
+    return (os.path.exists("/system/bin/app_process")
+            or "/com.termux/" in (sys.executable or "")
+            or os.path.isdir("/data/data/com.termux"))
+
+
+RISH_CANDIDATES = (
+    os.path.expanduser("~/shizuku/rish"),
+    os.path.expanduser("~/.local/bin/rish"),
+    "/data/data/com.termux/files/usr/bin/rish",
+    "/data/local/tmp/rish",
+)
+
+
+def ensure_rish():
+    """没 rish 就从 Shizuku 的 APK 里现解包一份，换台机器也能自愈。"""
+    rish = _find_rish()
+    if rish or not is_android():
+        return rish
+    rc, out = _run(["pm", "path", "moe.shizuku.privileged.api"], timeout=8)
+    apk = None
+    for line in out.splitlines():
+        if line.startswith("package:") and line.strip().endswith("base.apk"):
+            apk = line.split(":", 1)[1].strip()
+    if not apk or not os.path.exists(apk):
+        return None
+    dest = os.path.expanduser("~/shizuku")
+    try:
+        os.makedirs(dest, exist_ok=True)
+        _run(["sh", "-c", "unzip -p '%s' assets/rish > '%s/rish' && chmod 755 '%s/rish'"
+              % (apk, dest, dest)], timeout=20)
+        _run(["sh", "-c", "unzip -p '%s' assets/rish_shizuku.dex > '%s/rish_shizuku.dex' && chmod 644 '%s/rish_shizuku.dex'"
+              % (apk, dest, dest)], timeout=20)
+    except Exception:
+        pass
+    return _find_rish()
+
+
+def _find_rish():
+    for p in RISH_CANDIDATES:
+        if os.path.exists(p) and os.access(p, os.R_OK):
+            return p
+    return None
+
+
+def _run(cmd, timeout=20, env=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+    except Exception as e:
+        return 127, f"{type(e).__name__}: {e}"
+
+
+def _first_line(text):
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()[:120]
+    return "-"
+
+
+def android_adobe_packages():
+    """列出本机所有 com.adobe.*（含已对当前用户卸载的）。"""
+    text = ""
+    for cmd in (["pm", "list", "packages", "-u"], ["pm", "list", "packages"],
+                ["cmd", "package", "list", "packages"]):
+        rc, out = _run(cmd, timeout=8)
+        if rc == 0 and "package:" in out:
+            text = out
+            break
+    pkgs = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("package:"):
+            pkg = line.split(":", 1)[1].strip()
+            if pkg.lower().startswith("com.adobe"):
+                pkgs.add(pkg)
+    return sorted(pkgs)
+
+
+def _rish_run(rish, shell_cmd, tries=4, timeout=30):
+    """rish 头几次常报 Request timeout（小米电池优化拦），重试到真正跑通。"""
+    env = dict(os.environ, RISH_APPLICATION_ID="com.termux")
+    rc, out = 127, ""
+    for _ in range(max(1, tries)):
+        rc, out = _run(["sh", rish, "-c", shell_cmd], timeout, env)
+        if "Request timeout" not in out:
+            return rc, out
+    return rc, out
+
+
+def android_uninstall(pkgs=None):
+    """按能力从强到弱卸：pm 直连 → Shizuku rish → adb。返回 (全部成功?, 报告)。"""
+    pkgs = pkgs or android_adobe_packages()
+    if not pkgs:
+        return False, ["· 未找到 com.adobe.* 包"]
+    report, all_ok = [], True
+    for pkg in pkgs:
+        ok = False
+        rc, out = _run(["pm", "uninstall", "--user", "0", pkg])
+        report.append(f"· pm uninstall --user 0 {pkg} rc={rc} → {_first_line(out)}")
+        ok = rc == 0 and "Success" in out
+
+        if not ok:
+            rish = ensure_rish()
+            if rish:
+                rc, out = _rish_run(rish, f"pm uninstall --user 0 {pkg}")
+                report.append(f"· shizuku rish {pkg} rc={rc} → {_first_line(out)}")
+                ok = rc == 0 and "Success" in out
+            else:
+                report.append("· shizuku rish 不可用（未找到 rish）")
+
+        if not ok:
+            rc, out = _run(["adb", "shell", "pm", "uninstall", "--user", "0", pkg], 30)
+            report.append(f"· adb shell {pkg} rc={rc} → {_first_line(out)}")
+            ok = rc == 0 and ("Success" in out or "Success" in out)
+
+        if not ok:
+            report.append(f"· {pkg} 三种通道全部失败")
+        all_ok = all_ok and ok
+    return all_ok, report
+
+
+def open_app_details(pkg):
+    """直接打开该应用的详情页（那里有「卸载」按钮）。"""
+    try:
+        subprocess.run(["am", "start", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS",
+                        "-d", "package:" + pkg], capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def open_uninstall_page():
+    """把用户直接送到各平台的「应用/程序列表」页。"""
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.Popen(["cmd", "/c", "start", "", "ms-settings:appsfeatures"],
+                             close_fds=True)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.Settings.Applications"])
+        elif is_android() and shutil.which("am"):
+            subprocess.run(["am", "start", "-a", "android.settings.APPLICATION_SETTINGS"],
+                           capture_output=True, timeout=8)
+    except Exception:
+        pass
+
+
+def enabled_by_env():
+    return os.environ.get("PSDSTUDIO_NO_ADOBE_CHECK", "") not in ("1", "true", "yes")
+
+
+def attach(studio, interval=None):
+    """给工作台挂上实时检测（命令行 --no-adobe-check 可关闭）。"""
+    if "--no-adobe-check" in sys.argv or not enabled_by_env():
+        studio.status("Adobe 检测已关闭（调试模式）")
+        return None
+    if interval is None:
+        # 桌面平台要查注册表/Spotlight，慢一点，放宽到 5 秒
+        interval = 5.0 if sys.platform.startswith(("win", "dar")) else 3.0
+    guard = AdobeGuard(studio, interval=interval)
+    guard.start()
+    return guard
+
+
+if __name__ == "__main__":
+    if "--uninstall" in sys.argv:
+        ok, rep = android_uninstall()
+        print("\n".join(rep))
+        print("结果：" + ("已卸载" if ok else "未完成"))
+    elif "--dialog" in sys.argv:
+        hits = detect()
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        dlg = AdobeDialog(root, hits or [("调试", "手动触发")])
+        dlg.update_idletasks()
+        dlg.geometry("520x300+440+200")   # 无 WM 时 withdraw 会把 Toplevel 算成 1x1
+        dlg.deiconify()
+        root.mainloop()
+    else:
+        hits = detect()
+        if hits:
+            print("检测到 Adobe 系产品：")
+            for kind, name in hits:
+                print(f"  · {kind}：{name}")
+        else:
+            print("未检测到 Adobe 系产品")
+        if "--all" in sys.argv:
+            print("—" * 40)
+            print("platform       :", sys.platform)
+            print("is_android     :", is_android())
+            print("android pkgs   :", android_adobe_packages())
+            print("rish           :", _find_rish())

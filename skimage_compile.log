@@ -1,0 +1,169 @@
+ninja: Entering directory `/data/data/com.termux/files/home/PSD-Tools/scikit_image-0.26.0/build-android'
+[1/165] Generating src/skimage/morphology/_skeletonize_lee_cy with a custom command
+[2/165] Generating 'src/skimage/_shared/fast_exp.cpython-314-aarch64-linux-android.so.p/fast_exp.c'
+[3/165] Generating 'src/skimage/_shared/geometry.cpython-314-aarch64-linux-android.so.p/geometry.c'
+[4/165] Generating 'src/skimage/_shared/transform.cpython-314-aarch64-linux-android.so.p/transform.c'
+[5/165] Generating 'src/skimage/draw/_draw.cpython-314-aarch64-linux-android.so.p/_draw.c'
+[6/165] Generating 'src/skimage/feature/corner_cy.cpython-314-aarch64-linux-android.so.p/corner_cy.c'
+[7/165] Generating 'src/skimage/feature/censure_cy.cpython-314-aarch64-linux-android.so.p/censure_cy.c'
+[8/165] Generating 'src/skimage/_shared/interpolation.cpython-314-aarch64-linux-android.so.p/interpolation.c'
+[9/165] Generating 'src/skimage/feature/_canny_cy.cpython-314-aarch64-linux-android.so.p/_canny_cy.c'
+[10/165] Generating 'src/skimage/feature/_hoghistogram.cpython-314-aarch64-linux-android.so.p/_hoghistogram.c'
+[11/165] Generating 'src/skimage/feature/_sift.cpython-314-aarch64-linux-android.so.p/_sift.c'
+[12/165] Generating 'src/skimage/feature/_texture.cpython-314-aarch64-linux-android.so.p/_texture.c'
+[13/165] Generating 'src/skimage/feature/orb_cy.cpython-314-aarch64-linux-android.so.p/orb_cy.c'
+[14/165] Generating 'src/skimage/feature/_haar.cpython-314-aarch64-linux-android.so.p/_haar.cpp'
+[15/165] Generating 'src/skimage/filters/_multiotsu.cpython-314-aarch64-linux-android.so.p/_multiotsu.c'
+[16/165] Generating 'src/skimage/feature/_cascade.cpython-314-aarch64-linux-android.so.p/_cascade.cpp'
+[17/165] Generating 'src/skimage/filters/rank/bilateral_cy.cpython-314-aarch64-linux-android.so.p/bilateral_cy.c'
+[18/165] Generating 'src/skimage/filters/rank/core_cy.cpython-314-aarch64-linux-android.so.p/core_cy.c'
+[19/165] Generating 'src/skimage/filters/rank/core_cy_3d.cpython-314-aarch64-linux-android.so.p/core_cy_3d.c'
+[20/165] Generating 'src/skimage/filters/rank/percentile_cy.cpython-314-aarch64-linux-android.so.p/percentile_cy.c'
+[21/165] Generating src/skimage/feature/_brief_pythran with a custom command
+[22/165] Generating src/skimage/feature/_hessian_det_appx_pythran with a custom command
+[23/165] Generating 'src/skimage/graph/_ncut_cy.cpython-314-aarch64-linux-android.so.p/_ncut_cy.c'
+[24/165] Generating 'src/skimage/graph/_mcp.cpython-314-aarch64-linux-android.so.p/_mcp.c'
+[25/165] Generating 'src/skimage/graph/_spath.cpython-314-aarch64-linux-android.so.p/_spath.c'
+[26/165] Generating 'src/skimage/graph/heap.cpython-314-aarch64-linux-android.so.p/heap.c'
+[27/165] Generating 'src/skimage/measure/_ccomp.cpython-314-aarch64-linux-android.so.p/_ccomp.c'
+[28/165] Generating 'src/skimage/measure/_find_contours_cy.cpython-314-aarch64-linux-android.so.p/_find_contours_cy.c'
+[29/165] Generating 'src/skimage/measure/_marching_cubes_lewiner_cy.cpython-314-aarch64-linux-android.so.p/_marching_cubes_lewiner_cy.c'
+[30/165] Generating 'src/skimage/filters/rank/generic_cy.cpython-314-aarch64-linux-android.so.p/generic_cy.c'
+[31/165] Generating 'src/skimage/measure/_moments_cy.cpython-314-aarch64-linux-android.so.p/_moments_cy.c'
+[32/165] Generating 'src/skimage/measure/_pnpoly.cpython-314-aarch64-linux-android.so.p/_pnpoly.c'
+[33/165] Generating 'src/skimage/morphology/_extrema_cy.cpython-314-aarch64-linux-android.so.p/_extrema_cy.c'
+[34/165] Generating 'src/skimage/morphology/_convex_hull.cpython-314-aarch64-linux-android.so.p/_convex_hull.c'
+[35/165] Generating 'src/skimage/morphology/_grayreconstruct.cpython-314-aarch64-linux-android.so.p/_grayreconstruct.c'
+[36/165] Generating 'src/skimage/morphology/_flood_fill_cy.cpython-314-aarch64-linux-android.so.p/_flood_fill_cy.c'
+[37/165] Generating 'src/skimage/morphology/_misc_cy.cpython-314-aarch64-linux-android.so.p/_misc_cy.c'
+[38/165] Generating 'src/skimage/morphology/_skeletonize_various_cy.cpython-314-aarch64-linux-android.so.p/_skeletonize_various_cy.c'
+[39/165] Generating 'src/skimage/morphology/_max_tree.cpython-314-aarch64-linux-android.so.p/_max_tree.c'
+[40/165] Generating 'src/skimage/morphology/_skeletonize_lee_cy.cpython-314-aarch64-linux-android.so.p/_skeletonize_lee_cy.cpp'
+[41/165] Generating 'src/skimage/restoration/_inpaint.cpython-314-aarch64-linux-android.so.p/_inpaint.c'
+[42/165] Generating 'src/skimage/restoration/_rolling_ball_cy.cpython-314-aarch64-linux-android.so.p/_rolling_ball_cy.c'
+[43/165] Generating 'src/skimage/restoration/_nl_means_denoising.cpython-314-aarch64-linux-android.so.p/_nl_means_denoising.c'
+[44/165] Generating 'src/skimage/restoration/_unwrap_2d.cpython-314-aarch64-linux-android.so.p/_unwrap_2d.c'
+[45/165] Generating 'src/skimage/restoration/_unwrap_1d.cpython-314-aarch64-linux-android.so.p/_unwrap_1d.c'
+[46/165] Generating 'src/skimage/restoration/_unwrap_3d.cpython-314-aarch64-linux-android.so.p/_unwrap_3d.c'
+[47/165] Generating 'src/skimage/segmentation/_felzenszwalb_cy.cpython-314-aarch64-linux-android.so.p/_felzenszwalb_cy.c'
+[48/165] Generating 'src/skimage/segmentation/_quickshift_cy.cpython-314-aarch64-linux-android.so.p/_quickshift_cy.c'
+[49/165] Generating 'src/skimage/segmentation/_slic.cpython-314-aarch64-linux-android.so.p/_slic.c'
+[50/165] Generating 'src/skimage/restoration/_denoise_cy.cpython-314-aarch64-linux-android.so.p/_denoise_cy.c'
+[51/165] Generating 'src/skimage/segmentation/_watershed_cy.cpython-314-aarch64-linux-android.so.p/_watershed_cy.c'
+[52/165] Generating 'src/skimage/transform/_radon_transform.cpython-314-aarch64-linux-android.so.p/_radon_transform.c'
+[53/165] Compiling C object src/skimage/_shared/transform.cpython-314-aarch64-linux-android.so.p/meson-generated_transform.c.o
+[54/165] Generating 'src/skimage/util/_remap.cpython-314-aarch64-linux-android.so.p/_remap.cpp'
+[55/165] Compiling C object src/skimage/_shared/fast_exp.cpython-314-aarch64-linux-android.so.p/meson-generated_fast_exp.c.o
+[56/165] Compiling C object src/skimage/_shared/interpolation.cpython-314-aarch64-linux-android.so.p/meson-generated_interpolation.c.o
+[57/165] Generating 'src/skimage/transform/_hough_transform.cpython-314-aarch64-linux-android.so.p/_hough_transform.c'
+[58/165] Compiling C object src/skimage/_shared/geometry.cpython-314-aarch64-linux-android.so.p/meson-generated_geometry.c.o
+[59/165] Generating 'src/skimage/transform/_warps_cy.cpython-314-aarch64-linux-android.so.p/_warps_cy.c'
+[60/165] Compiling C object src/skimage/feature/censure_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_censure_cy.c.o
+[61/165] Compiling C object src/skimage/feature/orb_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_orb_cy.c.o
+[62/165] Compiling C object src/skimage/feature/_canny_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__canny_cy.c.o
+[63/165] Compiling C object src/skimage/feature/corner_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_corner_cy.c.o
+[64/165] Compiling C object src/skimage/draw/_draw.cpython-314-aarch64-linux-android.so.p/meson-generated__draw.c.o
+[65/165] Compiling C object src/skimage/feature/_hoghistogram.cpython-314-aarch64-linux-android.so.p/meson-generated__hoghistogram.c.o
+[66/165] Compiling C object src/skimage/feature/_texture.cpython-314-aarch64-linux-android.so.p/meson-generated__texture.c.o
+[67/165] Compiling C object src/skimage/feature/_sift.cpython-314-aarch64-linux-android.so.p/meson-generated__sift.c.o
+[68/165] Compiling C++ object src/skimage/feature/_cascade.cpython-314-aarch64-linux-android.so.p/meson-generated__cascade.cpp.o
+[69/165] Compiling C++ object src/skimage/feature/_hessian_det_appx.cpython-314-aarch64-linux-android.so.p/meson-generated_..__hessian_det_appx.cpp.o
+[70/165] Compiling C object src/skimage/filters/_multiotsu.cpython-314-aarch64-linux-android.so.p/meson-generated__multiotsu.c.o
+[71/165] Compiling C++ object src/skimage/feature/_haar.cpython-314-aarch64-linux-android.so.p/meson-generated__haar.cpp.o
+[72/165] Compiling C++ object src/skimage/feature/brief_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_.._brief_cy.cpp.o
+[73/165] Compiling C object src/skimage/filters/rank/core_cy_3d.cpython-314-aarch64-linux-android.so.p/meson-generated_core_cy_3d.c.o
+[74/165] Compiling C object src/skimage/filters/rank/bilateral_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_bilateral_cy.c.o
+[75/165] Compiling C object src/skimage/filters/rank/core_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_core_cy.c.o
+[76/165] Compiling C object src/skimage/filters/rank/percentile_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_percentile_cy.c.o
+[77/165] Compiling C object src/skimage/graph/_ncut_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__ncut_cy.c.o
+[78/165] Compiling C object src/skimage/graph/_mcp.cpython-314-aarch64-linux-android.so.p/meson-generated__mcp.c.o
+[79/165] Compiling C object src/skimage/graph/heap.cpython-314-aarch64-linux-android.so.p/meson-generated_heap.c.o
+[80/165] Compiling C object src/skimage/graph/_spath.cpython-314-aarch64-linux-android.so.p/meson-generated__spath.c.o
+[81/165] Compiling C object src/skimage/measure/_ccomp.cpython-314-aarch64-linux-android.so.p/meson-generated__ccomp.c.o
+[82/165] Compiling C object src/skimage/measure/_find_contours_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__find_contours_cy.c.o
+[83/165] Compiling C object src/skimage/measure/_moments_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__moments_cy.c.o
+[84/165] Compiling C object src/skimage/measure/_marching_cubes_lewiner_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__marching_cubes_lewiner_cy.c.o
+[85/165] Compiling C object src/skimage/measure/_pnpoly.cpython-314-aarch64-linux-android.so.p/meson-generated__pnpoly.c.o
+[86/165] Compiling C object src/skimage/morphology/_convex_hull.cpython-314-aarch64-linux-android.so.p/meson-generated__convex_hull.c.o
+[87/165] Compiling C object src/skimage/morphology/_extrema_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__extrema_cy.c.o
+[88/165] Compiling C object src/skimage/morphology/_grayreconstruct.cpython-314-aarch64-linux-android.so.p/meson-generated__grayreconstruct.c.o
+[89/165] Compiling C object src/skimage/morphology/_flood_fill_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__flood_fill_cy.c.o
+[90/165] Compiling C object src/skimage/morphology/_misc_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__misc_cy.c.o
+[91/165] Compiling C object src/skimage/morphology/_skeletonize_various_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__skeletonize_various_cy.c.o
+[92/165] Compiling C object src/skimage/restoration/_denoise_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__denoise_cy.c.o
+[93/165] Compiling C object src/skimage/filters/rank/generic_cy.cpython-314-aarch64-linux-android.so.p/meson-generated_generic_cy.c.o
+[94/165] Compiling C++ object src/skimage/morphology/_skeletonize_lee_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__skeletonize_lee_cy.cpp.o
+[95/165] Compiling C object src/skimage/morphology/_max_tree.cpython-314-aarch64-linux-android.so.p/meson-generated__max_tree.c.o
+[96/165] Compiling C object src/skimage/restoration/_unwrap_1d.cpython-314-aarch64-linux-android.so.p/meson-generated__unwrap_1d.c.o
+[97/165] Compiling C object src/skimage/restoration/_inpaint.cpython-314-aarch64-linux-android.so.p/meson-generated__inpaint.c.o
+[98/165] Compiling C object src/skimage/restoration/_unwrap_2d.cpython-314-aarch64-linux-android.so.p/unwrap_2d_ljmu.c.o
+[99/165] Compiling C object src/skimage/restoration/_unwrap_2d.cpython-314-aarch64-linux-android.so.p/meson-generated__unwrap_2d.c.o
+[100/165] Compiling C object src/skimage/restoration/_rolling_ball_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__rolling_ball_cy.c.o
+[101/165] Compiling C object src/skimage/restoration/_unwrap_3d.cpython-314-aarch64-linux-android.so.p/unwrap_3d_ljmu.c.o
+[102/165] Compiling C object src/skimage/restoration/_unwrap_3d.cpython-314-aarch64-linux-android.so.p/meson-generated__unwrap_3d.c.o
+[103/165] Compiling C object src/skimage/segmentation/_felzenszwalb_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__felzenszwalb_cy.c.o
+[104/165] Compiling C object src/skimage/segmentation/_quickshift_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__quickshift_cy.c.o
+[105/165] Compiling C object src/skimage/restoration/_nl_means_denoising.cpython-314-aarch64-linux-android.so.p/meson-generated__nl_means_denoising.c.o
+[106/165] Compiling C object src/skimage/segmentation/_watershed_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__watershed_cy.c.o
+[107/165] Compiling C object src/skimage/segmentation/_slic.cpython-314-aarch64-linux-android.so.p/meson-generated__slic.c.o
+[108/165] Compiling C object src/skimage/transform/_radon_transform.cpython-314-aarch64-linux-android.so.p/meson-generated__radon_transform.c.o
+[109/165] Linking target src/skimage/_shared/transform.cpython-314-aarch64-linux-android.so
+[110/165] Linking target src/skimage/_shared/fast_exp.cpython-314-aarch64-linux-android.so
+[111/165] Linking target src/skimage/_shared/geometry.cpython-314-aarch64-linux-android.so
+[112/165] Linking target src/skimage/_shared/interpolation.cpython-314-aarch64-linux-android.so
+[113/165] Linking target src/skimage/draw/_draw.cpython-314-aarch64-linux-android.so
+[114/165] Linking target src/skimage/feature/corner_cy.cpython-314-aarch64-linux-android.so
+[115/165] Compiling C object src/skimage/transform/_hough_transform.cpython-314-aarch64-linux-android.so.p/meson-generated__hough_transform.c.o
+[116/165] Linking target src/skimage/feature/censure_cy.cpython-314-aarch64-linux-android.so
+[117/165] Linking target src/skimage/feature/orb_cy.cpython-314-aarch64-linux-android.so
+[118/165] Linking target src/skimage/feature/_canny_cy.cpython-314-aarch64-linux-android.so
+[119/165] Linking target src/skimage/feature/_texture.cpython-314-aarch64-linux-android.so
+[120/165] Linking target src/skimage/feature/_hoghistogram.cpython-314-aarch64-linux-android.so
+[121/165] Linking target src/skimage/feature/_sift.cpython-314-aarch64-linux-android.so
+[122/165] Linking target src/skimage/feature/_cascade.cpython-314-aarch64-linux-android.so
+[123/165] Linking target src/skimage/feature/_haar.cpython-314-aarch64-linux-android.so
+[124/165] Linking target src/skimage/feature/brief_cy.cpython-314-aarch64-linux-android.so
+[125/165] Linking target src/skimage/feature/_hessian_det_appx.cpython-314-aarch64-linux-android.so
+[126/165] Linking target src/skimage/filters/_multiotsu.cpython-314-aarch64-linux-android.so
+[127/165] Compiling C object src/skimage/transform/_warps_cy.cpython-314-aarch64-linux-android.so.p/meson-generated__warps_cy.c.o
+[128/165] Linking target src/skimage/filters/rank/bilateral_cy.cpython-314-aarch64-linux-android.so
+[129/165] Linking target src/skimage/filters/rank/core_cy.cpython-314-aarch64-linux-android.so
+[130/165] Linking target src/skimage/filters/rank/core_cy_3d.cpython-314-aarch64-linux-android.so
+[131/165] Linking target src/skimage/filters/rank/generic_cy.cpython-314-aarch64-linux-android.so
+[132/165] Linking target src/skimage/filters/rank/percentile_cy.cpython-314-aarch64-linux-android.so
+[133/165] Linking target src/skimage/graph/_mcp.cpython-314-aarch64-linux-android.so
+[134/165] Linking target src/skimage/graph/_ncut_cy.cpython-314-aarch64-linux-android.so
+[135/165] Linking target src/skimage/graph/_spath.cpython-314-aarch64-linux-android.so
+[136/165] Linking target src/skimage/graph/heap.cpython-314-aarch64-linux-android.so
+[137/165] Linking target src/skimage/measure/_ccomp.cpython-314-aarch64-linux-android.so
+[138/165] Linking target src/skimage/measure/_find_contours_cy.cpython-314-aarch64-linux-android.so
+[139/165] Linking target src/skimage/measure/_moments_cy.cpython-314-aarch64-linux-android.so
+[140/165] Linking target src/skimage/measure/_marching_cubes_lewiner_cy.cpython-314-aarch64-linux-android.so
+[141/165] Linking target src/skimage/measure/_pnpoly.cpython-314-aarch64-linux-android.so
+[142/165] Linking target src/skimage/morphology/_extrema_cy.cpython-314-aarch64-linux-android.so
+[143/165] Linking target src/skimage/morphology/_convex_hull.cpython-314-aarch64-linux-android.so
+[144/165] Linking target src/skimage/morphology/_max_tree.cpython-314-aarch64-linux-android.so
+[145/165] Linking target src/skimage/morphology/_flood_fill_cy.cpython-314-aarch64-linux-android.so
+[146/165] Linking target src/skimage/morphology/_grayreconstruct.cpython-314-aarch64-linux-android.so
+[147/165] Linking target src/skimage/morphology/_skeletonize_various_cy.cpython-314-aarch64-linux-android.so
+[148/165] Linking target src/skimage/morphology/_skeletonize_lee_cy.cpython-314-aarch64-linux-android.so
+[149/165] Linking target src/skimage/morphology/_misc_cy.cpython-314-aarch64-linux-android.so
+[150/165] Linking target src/skimage/restoration/_inpaint.cpython-314-aarch64-linux-android.so
+[151/165] Linking target src/skimage/restoration/_nl_means_denoising.cpython-314-aarch64-linux-android.so
+[152/165] Linking target src/skimage/restoration/_denoise_cy.cpython-314-aarch64-linux-android.so
+[153/165] Linking target src/skimage/restoration/_unwrap_1d.cpython-314-aarch64-linux-android.so
+[154/165] Linking target src/skimage/restoration/_unwrap_2d.cpython-314-aarch64-linux-android.so
+[155/165] Linking target src/skimage/restoration/_rolling_ball_cy.cpython-314-aarch64-linux-android.so
+[156/165] Linking target src/skimage/restoration/_unwrap_3d.cpython-314-aarch64-linux-android.so
+[157/165] Linking target src/skimage/segmentation/_felzenszwalb_cy.cpython-314-aarch64-linux-android.so
+[158/165] Linking target src/skimage/segmentation/_quickshift_cy.cpython-314-aarch64-linux-android.so
+[159/165] Linking target src/skimage/segmentation/_watershed_cy.cpython-314-aarch64-linux-android.so
+[160/165] Linking target src/skimage/transform/_hough_transform.cpython-314-aarch64-linux-android.so
+[161/165] Linking target src/skimage/segmentation/_slic.cpython-314-aarch64-linux-android.so
+[162/165] Linking target src/skimage/transform/_radon_transform.cpython-314-aarch64-linux-android.so
+[163/165] Linking target src/skimage/transform/_warps_cy.cpython-314-aarch64-linux-android.so
+[164/165] Compiling C++ object src/skimage/util/_remap.cpython-314-aarch64-linux-android.so.p/meson-generated__remap.cpp.o
+[165/165] Linking target src/skimage/util/_remap.cpython-314-aarch64-linux-android.so
+INFO: autodetecting backend as ninja
+INFO: calculating backend command to run: /data/data/com.termux/files/usr/bin/ninja -C /data/data/com.termux/files/home/PSD-Tools/scikit_image-0.26.0/build-android -j 4
+COMPILE_EXIT=0
