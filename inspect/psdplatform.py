@@ -198,3 +198,92 @@ def summary():
     if x11_session():
         return "%s · X11" % plat
     return plat
+
+
+# ---------------- Termux / Android：作业控制与后台冻结 ----------------
+
+def _termux_cmd(name):
+    """在 Termux 里找 termux-* 小工具；找不到返回 None。"""
+    if not termux_prefix():
+        return None
+    exe = shutil.which(name)
+    if exe:
+        return exe
+    cand = os.path.join(termux_prefix(), "bin", name)
+    return cand if os.path.isfile(cand) else None
+
+
+def guard_termux_signals(app=None):
+    """安卓上 Ctrl+Z 停住 GUI，再 bg 回来常被 cgroup freezer 冻死。
+
+    · 忽略 SIGTSTP / SIGTTIN / SIGTTOU：Ctrl+Z 不再把进程挂起，也不会有
+      「后台进程往 tty 写 → SIGTTOU」这套半停机状态；
+    · 收到 SIGCONT 时把窗口补一次重排重绘，万一被别的手段停过也能自己醒过来。
+    只在 Termux/安卓生效，其它平台照旧交给 shell 的作业控制。
+    """
+    if os.environ.get("PHOTOFORGE_JOBGUARD") == "1":      # 手动开关，便于排查
+        return _install_job_guards(app)
+    if not (termux_prefix() or sys.platform.startswith("linux") and _is_android()):
+        return False
+    return _install_job_guards(app)
+
+
+def _is_android():
+    try:
+        return "android" in (os.uname().release or "").lower() or os.path.isdir("/system/app")
+    except Exception:
+        return False
+
+
+def _install_job_guards(app=None):
+    import signal
+    ok = False
+    for name in ("SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, signal.SIG_IGN)
+            ok = True
+        except Exception:
+            pass
+
+    def _on_cont(_signum, _frame):
+        # 信号处理里别直接碰 Tk，挪到事件循环里做
+        if app is None:
+            return
+        def _wake():
+            try:
+                app.update_idletasks()
+                app.deiconify()
+                app.event_generate("<Expose>", when="tail")
+            except Exception:
+                pass
+        try:
+            app.after(0, _wake)
+        except Exception:
+            pass
+
+    try:
+        signal.signal(signal.SIGCONT, _on_cont)
+    except Exception:
+        pass
+    return ok
+
+
+def wake_lock(on=True):
+    """跑 GUI 期间握住 Termux 的 wake lock，避免退到后台被系统冻住。"""
+    if not termux_prefix():
+        return False
+    cmd = _termux_cmd("termux-wake-lock" if on else "termux-wake-unlock")
+    if not cmd:
+        return False
+    try:
+        subprocess.Popen([cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        if on:
+            import atexit
+            atexit.register(lambda: wake_lock(False))
+        return True
+    except Exception:
+        return False

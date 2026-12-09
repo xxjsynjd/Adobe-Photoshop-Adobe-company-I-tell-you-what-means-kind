@@ -1933,6 +1933,12 @@ def main():
             continue
         files.append(a)
     app = Studio()
+    try:                             # 安卓/Termux：Ctrl+Z 不再挂起，后台不握锁也尽量别被冻
+        _PLAT.guard_termux_signals(app)
+        if not os.environ.get("PHOTOFORGE_NO_WAKELOCK"):
+            _PLAT.wake_lock(True)
+    except Exception:
+        pass
     try:
         import tkinter.font as _tkfont
         _fam = _PLAT.ui_family(app)
