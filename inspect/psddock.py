@@ -8,6 +8,7 @@
 · 布局（区域 / 顺序 / 折叠 / 自动隐藏）写进设置，下次启动原样恢复
 """
 import re
+import re
 import tkinter as tk
 from tkinter import ttk
 
@@ -298,8 +299,6 @@ class DockPanel(tk.Frame):
             if self.floating:
                 self._drag["fx"] = self.winfo_x()
                 self._drag["fy"] = self.winfo_y()
-                self._drag["fw"] = self.winfo_width()
-                self._drag["fh"] = self.winfo_height()
             self.mgr.begin_drag(self)
         return "break"
 
@@ -501,6 +500,7 @@ class DockManager:
             self.order[zone].insert(order, p)
         return p
 
+
     def body_for(self, key):
         return self.panels[key].body
 
@@ -534,23 +534,6 @@ class DockManager:
                 if z != p.zone and p in seq:
                     seq.remove(p)
         return [p for p in self.order.get(zone, []) if not p.floating and not p.hidden]
-
-    def _order_columns(self, zone, seen=None):
-        """按 order 原始顺序出列：同 group 合成一列（标签页），跨区重复的丢掉。"""
-        cols, idx = [], {}
-        for p in self.order.get(zone, []):
-            if p.floating or p.hidden:
-                continue
-            if seen is not None:
-                if p.key in seen:
-                    continue
-                seen.add(p.key)
-            g = p.group or p.key
-            if g not in idx:
-                idx[g] = len(cols)
-                cols.append((g, []))
-            cols[idx[g]][1].append(p)
-        return cols
 
     def _columns(self, zone):
         seq = self._visible(zone)
@@ -586,37 +569,23 @@ class DockManager:
         band = max([getattr(p, "dock_height", 190) for p in bottom] or [0])
         band = min(band, max(int(H * 0.62), 40)) if band else 0
         self._dbg = (W, H, band, [(p.key, getattr(p, "dock_height", None)) for p in bottom])
-        Hh = max(H - band, 40)
-
-        # 按 order 里的真实顺序排，拖动改顺序/并组才生效；本区列宽按面板 full_width 走
-        seen = set()
-        left_cols = self._order_columns("left", seen)
-        right_cols = self._order_columns("right", seen)
-        x = 0
-        left_w = 0
-        for g, ms in left_cols:
-            w = self._col_width(ms)
-            self._place_group("left", g, ms, x, 0, w, H)
-            x += w
-            left_w = x
-        total_r = sum(self._col_width(ms) for _g, ms in right_cols)
-        x = max(W - total_r, 0)
-        for g, ms in right_cols:
-            w = self._col_width(ms)
-            self._place_group("right", g, ms, x, 0, w, Hh)
-            x += w
-        right_w = total_r
+        left_w = self._layout_zone("left", W, H, band)
+        right_w = self._layout_zone("right", W, H, band)
         nb = getattr(self.studio, "nb", None)
         if nb is not None:
-            nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=Hh)
+            nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=max(H - band, 1))
         if bottom:
-            cols = self._order_columns("bottom", seen)
-            y = max(H - band, 0)
-            gap = 0
-            for g, ms in cols:
-                w = sum(1 for _ in ms) and (W - gap) if len(cols) == 1 else (W // max(len(cols), 1))
-                self._place_group("bottom", g, ms, gap, y, max(w, 40), band)
-                gap += w
+            # 底部条带铺满整幅宽度：左列与右列都在 H-band 处收口，
+            # 若从 left_w 起铺，左列下方就会剩一块窗底色空档（面板交界的"空隙"）。
+            self._layout_bottom(bottom, 0, W, H, band)
+            # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
+            try:
+                Hh = max(self.work.winfo_height(), 40)
+                if nb is not None:
+                    nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1),
+                             height=max(Hh - band, 1))
+            except Exception:
+                pass
         for gid in list(self._tab_frames):
             if not any(k[1] == gid for k in self._cells):
                 self._hide_tabs(gid)
@@ -628,8 +597,9 @@ class DockManager:
                     pass
                 continue
             if p.floating:
-                if self.FLOAT_INWIN and p.float_geo:
-                    self._place_float(p, *self._geo_tuple(p.float_geo))
+                geo = self._geo_tuple(p.float_geo) if self.FLOAT_INWIN else None
+                if geo:
+                    self._place_float(p, *geo)
                 else:
                     try:
                         p.place_forget()
@@ -896,11 +866,7 @@ class DockManager:
                     seq.insert(seq.index(cols[col][1][0]), panel)
         else:
             panel.group = group
-            members = [q for q in seq if (q.group or q.key) == group]
-            if index is not None and 0 <= index < len(members):
-                seq.insert(seq.index(members[index]), panel)   # 按落点插进组内顺序
-            else:
-                seq.append(panel)           # 组里按标签顺序追加
+            seq.append(panel)               # 组里按标签顺序追加
             self.active[group] = panel.key  # 新并进来的这页成为当前页
         panel.collapsed = panel.autohide
         self.relayout()
@@ -913,13 +879,6 @@ class DockManager:
                 self.studio.layer_panel.rebuild
             except Exception:
                 pass
-
-    def _geo_tuple(self, geo):
-        m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", str(geo or ""))
-        if not m:
-            return None
-        g = m.groups()
-        return int(g[2]), int(g[3]), int(g[0]), int(g[1])
 
     def _clamp_float(self, x, y, w, h):
         """浮窗不许跑出工作区：先夹尺寸，再夹位置。"""
@@ -934,8 +893,14 @@ class DockManager:
         y = max(wy, min(y, wy + max(wh - h, 0)))
         return x, y, w, h
 
-    FLOAT_INWIN = True   # 主窗是 override-redirect 全屏窗，OS 级浮窗永远被压在它下面，
-                         # 所以浮窗改成主窗内的浮层：看得见、能拖、能改大小、松手还能并回。
+    FLOAT_INWIN = True   # 主窗是 override-redirect 的，OS 级浮窗永远压在它下面，所以做成窗内浮层
+
+    def _geo_tuple(self, geo):
+        m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", str(geo or ""))
+        if not m:
+            return None
+        g = m.groups()
+        return int(g[2]), int(g[3]), int(g[0]), int(g[1])
 
     def _place_float(self, panel, x, y, w, h):
         try:
@@ -959,7 +924,7 @@ class DockManager:
                 w = int(getattr(panel, "full_width", 300) or 300)
             x, y, w, h = self._clamp_float(int(x), int(y), int(w), int(h))
             panel.float_geo = "%dx%d+%d+%d" % (w, h, x, y)
-            panel.apply_layout()            # 标题条回来，浮窗才有把手
+            panel.apply_layout()
             try:
                 panel.configure(highlightthickness=1, highlightbackground=self.accent)
             except Exception:
@@ -1326,27 +1291,6 @@ class DockManager:
             for p in self.panels.values():
                 if (p.group or p.key) == g:
                     p.zone = z
-        # 组 id 归一：旧配置里可能留着串了区的组名（比如工具条和历史记录共用 col_brushes），
-        # 直接沿用它会把两列并成一列、顺序也乱。这里按 (区, 旧组名) 重新编号，保证全局唯一。
-        gmap, used = {}, set()
-        old_active = dict(self.active or {})
-        for p in self.panels.values():
-            old = p.group or p.key
-            k = (p.zone, old)
-            if k not in gmap:
-                base = "g_%s_%d" % (p.zone[:1], len(gmap) + 1)
-                while base in used:
-                    base += "_"
-                used.add(base)
-                gmap[k] = base
-            p.group = gmap[k]
-        self.active = {}
-        for p in self.panels.values():
-            g = p.group
-            self.active.setdefault(g, p.key)
-            for (z, oldg), newg in gmap.items():
-                if newg == g and old_active.get(oldg) == p.key:
-                    self.active[g] = p.key
         for z in ("left", "right", "bottom"):
             keys = order.get(z) or []
             seq = [self.panels[k] for k in keys
