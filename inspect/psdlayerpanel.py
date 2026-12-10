@@ -543,7 +543,11 @@ class LayerPanel(ttk.Frame):
             w.bind("<ButtonPress-1>", lambda e, i=iid: self._row_press(e, i))
             w.bind("<Double-1>", lambda e: self.tab.on_double())
         for w in (lthumb, lhole):          # Ctrl+点缩略图：载入该层轮廓为选区
-            w.bind("<Control-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i))
+            # Ctrl = 新建选区；Ctrl+Shift = 加进现有选区；Ctrl+Alt = 从选区减去；Ctrl+Shift+Alt = 取交集
+            w.bind("<Control-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i, "new"))
+            w.bind("<Control-Shift-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i, "add"))
+            w.bind("<Control-Alt-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i, "sub"))
+            w.bind("<Control-Shift-Alt-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i, "int"))
             # 悬停：指针变小手 + 格子内缘画虚线框，提示这块能点着载入选区
             w.bind("<Enter>", lambda e, i=iid: self._thumb_hover(i, True, e))
             w.bind("<Motion>", lambda e, i=iid: self._thumb_hover(i, True, e))
@@ -611,6 +615,7 @@ class LayerPanel(ttk.Frame):
     DRAG_ICONS = ("trash", "newlayer", "newgroup")
 
     def _row_press(self, e, iid):
+        self._badge_hide()
         self.select(iid, shift=bool(e.state & 0x0001))
         alt = bool(e.state & (0x0008 | 0x20000))     # X11 Mod1 / Tk AltMask
         self._ghost_clear()
@@ -672,42 +677,91 @@ class LayerPanel(ttk.Frame):
             return
         self._drop_icon(hot)
 
-    # ---------------- 缩略图悬停：小手 + 虚线框 ----------------
+    # ---------------- 缩略图悬停：小手 + 手右下角的小虚线框 ----------------
+    BADGE = 16          # 小提示框边长
+    BADGE_DX = 13       # 相对指针往右下让出的距离（贴着手形光标右下角）
+    BADGE_DY = 13
+
+    def _sel_sym(self, mods):
+        ck = bool(mods & 0x0004)
+        sk = bool(mods & 0x0001)
+        ak = bool(mods & (0x0008 | 0x20000))
+        if ck and sk and ak:
+            return "\u00d7"      # 交集
+        if ck and sk:
+            return "\u002b"      # 加进选区
+        if ck and ak:
+            return "\u2212"      # 从选区减去
+        return ""
+
     def _thumb_hover(self, iid, on, e=None):
         if on:
             self._hover_thumb = iid
-            self._hover_xy = (e.x, e.y) if e is not None else getattr(self, "_hover_xy", (16, 16))
+            if e is not None:
+                self._hover_mods = int(getattr(e, "state", 0) or 0)
+                self._badge_show(e.x_root, e.y_root, self._sel_sym(self._hover_mods))
         elif self._hover_thumb == iid:
             self._hover_thumb = None
+            self._badge_hide()
         self._thumb_dash()
 
-    def _thumb_dash(self):
-        iid = getattr(self, "_hover_thumb", None)
-        for k, r in self._rows.items():
-            cell = r.get("lthumb")
-            cv = getattr(cell, "canvas", None) if cell is not None else None
-            if cv is None:
-                continue
+    def _badge_make(self):
+        if getattr(self, "_badge_win", None) is not None:
+            return
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        n = self.BADGE
+        cv = tk.Canvas(win, width=n, height=n, bg="#FFFFFF", bd=0, highlightthickness=0)
+        cv.pack()
+        cv.create_rectangle(0, 0, n - 1, n - 1, outline="#1B1B1B", dash=(2, 2), width=1)
+        txt = cv.create_text(n // 2, n // 2, text="", fill="#1B1B1B",
+                             font=("DejaVu Sans", 9, "bold"))
+        win.withdraw()
+        self._badge_win, self._badge_cv, self._badge_txt = win, cv, txt
+
+    def _badge_show(self, xr, yr, sym):
+        try:
+            self._badge_make()
+            self._badge_cv.itemconfigure(self._badge_txt, text=sym)
+            n = self.BADGE
+            x = xr + self.BADGE_DX
+            y = yr + self.BADGE_DY
+            sw, sh = self._badge_win.winfo_screenwidth(), self._badge_win.winfo_screenheight()
+            if x + n > sw:
+                x = xr - self.BADGE_DX - n      # 靠右边界时翻到左侧
+            if y + n > sh:
+                y = yr - self.BADGE_DY - n
+            self._badge_win.geometry("+%d+%d" % (int(x), int(y)))
+            self._badge_win.deiconify()
+            self._badge_win.lift()
+        except Exception:
+            pass
+
+    def _badge_hide(self):
+        win = getattr(self, "_badge_win", None)
+        if win is not None:
             try:
-                cv.delete("dash")
-                if k != iid:
-                    continue
-                w = int(cv.cget("width"))
-                h = int(cv.cget("height"))
-                x, y = getattr(self, "_hover_xy", (w // 2, h // 2))
-                # 小虚线框挂在手的右下角（不是套在缩略图外框上）
-                s = 10
-                x0 = min(max(x + 13, 1), max(1, w - s - 2))
-                y0 = min(max(y + 12, 1), max(1, h - s - 2))
-                cv.create_rectangle(x0, y0, x0 + s, y0 + s, fill="#FFFFFF",
-                                    outline="#1B1B1B", dash=(2, 2),
-                                    width=1, tags="dash")
-                cv.tag_raise("dash")
+                win.withdraw()
             except Exception:
                 pass
 
+    def _thumb_dash(self):
+        # 小提示框已经挪到独立的浮窗上（缩略图格子只有 32px，框放进去会被手形光标挡住）
+        for k, r in self._rows.items():
+            cell = r.get("lthumb")
+            cv = getattr(cell, "canvas", None) if cell is not None else None
+            if cv is not None:
+                try:
+                    cv.delete("dash")
+                except Exception:
+                    pass
+
     # ---------------- Ctrl+点缩略图：载入轮廓选区 ----------------
-    def _thumb_ctrl(self, e, iid):
+    def _thumb_ctrl(self, e, iid, mode="new"):
         import numpy as np
         import psdedit as E
         tab = self._doc_tab()
@@ -729,7 +783,21 @@ class LayerPanel(ttk.Frame):
             tab.studio.status("「%s」的轮廓为空" % lay.name)
             return "break"
         import psdmenus as M
-        M._set_mask(tab, m, "已载入图层「%s」轮廓为选区（%d px）" % (lay.name, int(m.sum())))
+        cur = getattr(tab, "selarr", None)
+        cur = None if cur is None else np.asarray(cur, bool)
+        if mode == "add":                 # Ctrl+Shift：并集
+            out = m if cur is None else (cur | m)
+            note = "已把图层「%s」轮廓加进现有选区（共 %d px）" % (lay.name, int(out.sum()))
+        elif mode == "sub":               # Ctrl+Alt：差集
+            out = (np.ones_like(m) if cur is None else cur) & (~m)
+            note = "已从现有选区中减去图层「%s」轮廓（剩 %d px）" % (lay.name, int(out.sum()))
+        elif mode == "int":               # Ctrl+Shift+Alt：交集
+            out = m if cur is None else (cur & m)
+            note = "已与图层「%s」轮廓取交集（共 %d px）" % (lay.name, int(out.sum()))
+        else:                             # Ctrl：新建
+            out = m
+            note = "已载入图层「%s」轮廓为选区（%d px）" % (lay.name, int(out.sum()))
+        M._set_mask(tab, out, note)
         return "break"
 
     # ---------------- Alt 拖动：复制到指针处 ----------------
