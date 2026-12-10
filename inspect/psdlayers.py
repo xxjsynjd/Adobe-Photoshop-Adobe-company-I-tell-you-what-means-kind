@@ -108,6 +108,8 @@ def describe(layer, style=None, locks=None):
         pass
     try:
         bm = str(getattr(layer, "blend_mode", "NORMAL")).split(".")[-1]
+        if bm in ("None", ""):
+            bm = "NORMAL"          # 新建的组没填混合模式，别在图层名后面挂个 None
         if bm not in ("NORMAL", "NORMAL"):
             cn = {v: k for k, v in _PSD_ENUM.items()}.get(bm, bm)
             if cn != "正常":

@@ -535,7 +535,7 @@ class DockManager:
                     seq.remove(p)
         return [p for p in self.order.get(zone, []) if not p.floating and not p.hidden]
 
-    def activate(self, key):
+    def activate(self, key, relayout=True):
         """把某个面板所在的组切到它这一页（启动时用来把底部条带默认停在「图层」）。"""
         for zone in ("left", "right", "bottom", "top"):
             try:
@@ -545,7 +545,8 @@ class DockManager:
             for gid, members in cols:
                 if any(getattr(p, "key", None) == key for p in members):
                     self.active[gid] = key
-                    self.relayout()
+                    if relayout:
+                        self.relayout()
                     self.save_layout()
                     return True
         return False

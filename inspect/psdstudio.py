@@ -481,6 +481,12 @@ class DocumentTab(ttk.Frame):
             self.studio.status(f"{self.current}：{e}")
         self.render()
 
+    def _fix_startup_zoom(self):
+        if not self.img or not getattr(self, "auto_fit", False):
+            return
+        if getattr(self, "scale", 1.0) < 0.9:
+            self.fit()
+
     def fit(self, retry=True, tries=30):
         if not self.img:
             return
@@ -960,9 +966,14 @@ class Studio(tk.Tk):
             MENU.refresh_panel_menu(self)
         except Exception:
             pass
-        self.after(300, lambda: (self.docks.activate("layers"),
-                                 self.docks.relayout())[1])   # 底部条带默认停在图层页
+        try:      # 底部条带默认停在「图层」页（只改当前页，不额外触发一次重排）
+            self.docks.activate("layers", relayout=False)
+        except Exception:
+            pass
         self.after(300, self.docks.relayout)     # 控件全部 pack 完再排一次，避免启动时用旧尺寸
+        # 开机时窗口先小尺寸再最大化，_on_canvas_configure 可能用中间尺寸算出一个很小的缩放，
+        # 结果画布缩成左上角一小块。布局稳定后再兜一次：缩放明显偏小就重新适配。
+        self.after(900, self._fix_startup_zoom_studio)
         if __import__("os").environ.get("PF_DEBUG_DOCK"):
             def _dbg():
                 d = self.docks
@@ -2009,6 +2020,15 @@ class Studio(tk.Tk):
             return
         self.add_doc(psd, None)
         self.status(f"新建 {size[0]}×{size[1]} {mode} {bg}底")
+
+    def _fix_startup_zoom_studio(self):
+        """开机时用来兜一次缩放：窗口先小后大，画布可能被算成很小一块。"""
+        try:
+            for tab in self.nb.winfo_children():
+                if isinstance(tab, DocumentTab):
+                    tab._fix_startup_zoom()
+        except Exception:
+            pass
 
     def open_document(self):
         path = filedialog.askopenfilename(
