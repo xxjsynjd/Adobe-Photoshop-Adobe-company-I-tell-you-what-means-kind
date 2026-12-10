@@ -87,6 +87,8 @@ class LayerPanel(ttk.Frame):
         self.nodes = {}          # iid -> layer
         self.collapsed = set()   # 折叠的组 iid
         self._sel = None
+        self._sel_set = []      # Shift 多选：按点击顺序存 iid
+        self._drag_src = None   # 拖行到图标的状态
         self._rows = {}          # iid -> dict(row, name, meta, chk, lthumb, mthumb, chain, maskcell)
         self._order = []
         # 图层列表要四行起步才像 PS：给底部条带一个够用的默认高度
@@ -95,6 +97,11 @@ class LayerPanel(ttk.Frame):
         self._build_footer()      # 先占住底部，免得面板被拉长时按钮条跑出屏幕外
         self._build_tools()
         self._build_list()        # 最后放列表：它吃掉中间剩下的高度
+        try:                      # 拖行到图标：全局跟踪指针，跟面板拖拽互不打扰
+            self.bind_all("<B1-Motion>", self._drag_move, add="+")
+            self.bind_all("<ButtonRelease-1>", self._drag_drop, add="+")
+        except Exception:
+            pass
 
     # ---------------- 顶部：锁定条 ----------------
     def _build_bar(self):
@@ -275,6 +282,7 @@ class LayerPanel(ttk.Frame):
         self._rows.clear()
         self._order = []
         self._rows_path = {}
+        self.nodes = nodes
         nodes.clear()
         self._add_row("__doc__", None, "◉ 全图（合成）", "", 0)
         nodes["__doc__"] = None
@@ -482,19 +490,29 @@ class LayerPanel(ttk.Frame):
         meta_lbl.grid(row=0, column=7, sticky="e", padx=(0, 4))
 
         r = self._rows[iid]
-        r.update({"row": row, "name": name_lbl, "meta": meta_lbl, "chk": chk,
+        r.update({"layer": layer,
+                  "row": row, "name": name_lbl, "meta": meta_lbl, "chk": chk,
                   "lthumb": lthumb, "mthumb": maskcell, "chain": chain, "mask": mask})
 
         for w in (row, name_lbl, meta_lbl, lthumb):
-            w.bind("<Button-1>", lambda e, i=iid: self.select(i))
+            w.bind("<ButtonPress-1>", lambda e, i=iid: self._row_press(e, i))
             w.bind("<Double-1>", lambda e: self.tab.on_double())
 
     # ---------------- 选中 ----------------
-    def select(self, iid):
-        self._sel = iid
-        self._sel_path = getattr(self, "_rows_path", {}).get(iid)
+    def select(self, iid, shift=False):
+        cur = list(getattr(self, "_sel_set", []) or ([self._sel] if self._sel else []))
+        if shift and cur:
+            if iid in cur:
+                cur = [k for k in cur if k != iid] or [iid]
+            else:
+                cur.append(iid)
+        else:
+            cur = [iid]
+        self._sel_set = cur
+        self._sel = iid if iid in cur else cur[-1]
+        self._sel_path = getattr(self, "_rows_path", {}).get(self._sel)
         for k, r in self._rows.items():
-            on = (k == iid)
+            on = (k in self._sel_set)
             bg = SEL_BG if on else "#ffffff"
             fg = "#ffffff" if on else "#1b1b1b"
             mtfg = "#dfe6f0" if on else "#666666"
@@ -527,6 +545,182 @@ class LayerPanel(ttk.Frame):
                 tab.after(60, lambda: tab.winfo_exists() and _EDU.refresh_transform_widget(tab))
             except Exception:
                 pass
+
+    # ---------------- 拖行到图标 ----------------
+    DRAG_ICONS = ("trash", "newlayer", "newgroup")
+
+    def _row_press(self, e, iid):
+        self.select(iid, shift=bool(e.state & 0x0001))
+        self._drag_src = {"iid": iid, "x": e.x_root, "y": e.y_root,
+                          "arm": False, "hot": None}
+
+    def _icon_at(self, xr, yr):
+        for kind in self.DRAG_ICONS:
+            w = getattr(self, "tools", {}).get(kind)
+            if w is None:
+                continue
+            try:
+                x0, y0 = w.winfo_rootx(), w.winfo_rooty()
+                if x0 <= xr < x0 + w.winfo_width() and y0 <= yr < y0 + w.winfo_height():
+                    return kind
+            except Exception:
+                continue
+        return None
+
+    def _hl_icon(self, kind, on):
+        w = getattr(self, "tools", {}).get(kind)
+        if w is None:
+            return
+        try:
+            w.configure(bg=(self.mgr.accent if on else "#f0f0f0"))
+        except Exception:
+            pass
+
+    def _drag_move(self, e):
+        d = getattr(self, "_drag_src", None)
+        if not d:
+            return
+        if not d.get("arm"):
+            if abs(e.x_root - d["x"]) < 8 and abs(e.y_root - d["y"]) < 8:
+                return
+            d["arm"] = True
+        hot = self._icon_at(e.x_root, e.y_root)
+        if hot != d.get("hot"):
+            self._hl_icon(d.get("hot"), False)
+            d["hot"] = hot
+            self._hl_icon(hot, True)
+
+    def _drag_drop(self, e):
+        d = getattr(self, "_drag_src", None)
+        if not d:
+            return
+        self._drag_src = None
+        hot = d.get("hot")
+        self._hl_icon(hot, False)
+        if not d.get("arm") or not hot:
+            return
+        self._drop_icon(hot)
+
+    def selected_layers(self):
+        ids = list(getattr(self, "_sel_set", []) or ([self._sel] if self._sel else []))
+        out = []
+        for i in ids:
+            lay = (self._rows.get(i) or {}).get("layer")
+            if lay is None:
+                lay = self.nodes.get(i)
+            if lay is None:
+                lay = (getattr(self.tab, "nodes", None) or {}).get(i)
+            if lay is not None:
+                out.append(lay)
+        return out
+
+    def _drop_icon(self, kind):
+        tab = self._tab_or_status()
+        lays = self.selected_layers()
+        if tab is None or not lays:
+            return
+        if kind == "trash":
+            self._delete_many(tab, lays)
+        elif kind == "newlayer":
+            self._dup_many(tab, lays)
+        elif kind == "newgroup":
+            self._group_many(tab, lays)
+
+    def _delete_many(self, tab, lays):
+        import psdlayers_ui as U
+        names = []
+        for lay in lays:
+            if U.is_background(tab, lay):
+                continue
+            parent = getattr(lay, "parent", None)
+            try:
+                if parent is not None and parent.is_group():
+                    parent.remove(lay)
+                else:
+                    j, cur = self._root_entry(tab, lay)
+                    if cur is not None:
+                        tab.psd.remove(cur)
+                names.append(lay.name)
+            except Exception:
+                pass
+        if not names:
+            tab.studio.status("选中的是锁定背景，不能直接删")
+            return
+        U.after_layer_change(tab, "已删除 %d 个图层：%s" % (len(names), "、".join(names)))
+
+    def _dup_many(self, tab, lays):
+        import psdedit as E
+        from psd_tools.api.layers import PixelLayer
+        made = []
+        for lay in lays:
+            if lay.is_group():
+                continue
+            try:
+                src, left, top = E.layer_pixels(lay)
+                if src is None:
+                    continue
+                dup = PixelLayer.frompil(src.copy(), tab.psd, "tmp", top=top, left=left)
+                dup.name = f"{lay.name} 副本"
+                tab.psd.insert(list(tab.psd).index(lay), dup)
+                made.append(dup)
+            except Exception:
+                pass
+        import psdlayers_ui as U
+        if not made:
+            tab.studio.status("组没有像素可复制，先选像素图层")
+            return
+        U.after_layer_change(tab, "已复制 %d 个图层" % len(made), reselect=made[-1])
+
+    @staticmethod
+    def _root_entry(tab, lay):
+        """在 psd 根列表里按「同一对象/同一 record」找到当前这一份对象，
+        返回 (index, 该列表里的对象)。psd_tools 每次迭代可能给出新包装对象，
+        直接 remove 旧对象会找不到。"""
+        rec = getattr(lay, "_record", None)
+        for i, l in enumerate(list(tab.psd)):
+            if l is lay:
+                return i, l
+            if rec is not None and getattr(l, "_record", None) is rec:
+                return i, l
+        return None, None
+
+    def _group_many(self, tab, lays):
+        import psdlayers_ui as U
+        from psd_tools.api.layers import Group
+        try:
+            entries = []
+            for lay in lays:
+                i, fresh = self._root_entry(tab, lay)
+                if fresh is not None:
+                    entries.append((i, fresh))
+                else:
+                    parent = getattr(lay, "parent", None)
+                    if parent is not None and parent.is_group():
+                        entries.append((None, lay))
+            if not entries:
+                tab.studio.status("建组失败：找不到要移动的图层")
+                return
+            anchor = max((i for i, _ in entries if i is not None), default=len(list(tab.psd)) - 1)
+            # Group.new 直接把中文名写进 psd 记录，psd_tools 存盘时 macroman 编不出来会崩；
+            # 先用 ASCII 建，再走 .name 属性（会自动进 luni 并留安全占位名）。
+            grp = Group.new(name="Group")
+            grp.name = U._next_name(tab, "组")
+            tab.psd.insert(min(anchor + 1, len(list(tab.psd))), grp)
+            moved = 0
+            for i, fresh in entries:
+                parent = getattr(fresh, "parent", None)
+                if parent is not None and parent.is_group():
+                    parent.remove(fresh)
+                else:
+                    j, cur = self._root_entry(tab, fresh)
+                    if cur is not None:
+                        tab.psd.remove(cur)
+                grp.append(fresh)
+                moved += 1
+            U.after_layer_change(tab, "已建组「%s」，放进 %d 个图层" % (grp.name, moved),
+                                 reselect=grp)
+        except Exception as ex:
+            tab.studio.status("建组失败：%s" % ex)
 
     def _sync_controls(self, layer):
         if layer is None and self._sel:
@@ -666,6 +860,8 @@ class LayerPanel(ttk.Frame):
 
     # ---------------- Treeview 兼容层 ----------------
     def selection(self):
+        if getattr(self, "_sel_set", None):
+            return tuple(self._sel_set)
         return (self._sel,) if self._sel else ()
 
     def selection_set(self, iid):

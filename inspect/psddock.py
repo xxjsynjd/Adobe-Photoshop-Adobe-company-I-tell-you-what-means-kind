@@ -632,7 +632,13 @@ class DockManager:
             return
         fr = self._splits.get(name)
         if fr is None:
-            fr = tk.Frame(self.work, bg=self.line, bd=0, highlightthickness=0)
+            try:
+                _c = self.work.winfo_rgb(self.work.cget("bg"))
+                _dark = sum(_c) / 3.0 / 257.0 < 100
+            except Exception:
+                _dark = bool(getattr(self, "dark", False))
+            fr = tk.Frame(self.work, bg=("#2A2A2A" if _dark else "#B0B0B0"),
+                          bd=0, highlightthickness=0)
             self._splits[name] = fr
             fr.bind("<Button-1>", lambda e, z=zone: self._split_start(e, z))
             fr.bind("<B1-Motion>", self._split_move)
@@ -647,17 +653,21 @@ class DockManager:
             pass
 
     def _place_splitters(self, W, H, band, left_w, right_w):
+        # 每条边线只画到它自己那块面板的交界为止，不再往相邻面板里延伸
         if left_w > 0:
             key = self._last_key("left")
             if key:
-                self._splitter("left", left_w - 1, 0, 3, H, "left")
+                self._splitter("left", left_w - 1, 0, 2, H, "left")
         if right_w > 0:
-            self._splitter("right", W - right_w - 1, 0, 3, max(H - band, 40), "right")
+            rx = W - right_w - 1
+            self._splitter("right", rx, 0, 2, H, "right")
         if band > 0:
             bw = getattr(self, "_band_w", None)
             if bw is None:
                 bw = W - right_w
-            self._splitter("bottom", 0, H - band - 1, max(bw, 10), 3, "bottom")
+            bx0 = max(left_w, 0)
+            bx1 = max(bw, bx0 + 10)
+            self._splitter("bottom", bx0, H - band - 1, bx1 - bx0, 2, "bottom")
 
     def _split_start(self, e, zone):
         key = self._last_key(zone)

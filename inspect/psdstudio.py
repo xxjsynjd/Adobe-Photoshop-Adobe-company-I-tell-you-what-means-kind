@@ -45,6 +45,7 @@ import psdlayerpanel as LP
 import psdpathpanel as PP
 import psdbrushpanel as BP
 import psdhistorypanel as HP
+import psdchannelpanel as CP
 import psdimage_ui as PIU
 import psdtoolbox as TB
 import psdfilter as PSF
@@ -935,6 +936,11 @@ class Studio(tk.Tk):
         self.history_panel.pack(fill="both", expand=True)
         _p.dock_height = 240
         self.history_dock = _p
+        _p = self.docks.add_panel("channels", "通道", 250, "left")
+        self.channel_panel = CP.ChannelsPanel(_p.body, self)
+        self.channel_panel.pack(fill="both", expand=True)
+        _p.dock_height = 210
+        self.channel_dock = _p
         self.docks.restore()
         try:      # 图层/路径 固定并成底部一条带的一组标签页（Photoshop 的 图层/路径 页签）
             # 恢复出来的旧布局有时把两块各自堆在 bottom，几何算错会叠到屏幕外，
@@ -944,6 +950,8 @@ class Studio(tk.Tk):
                             self.docks.panels["layers"].group)
             self.docks.dock(self.brush_dock, "left")      # 画笔预设自成一列
             self.docks.dock(self.history_dock, "left",    # 历史记录并进画笔那一列的标签页
+                            self.docks.panels["brushes"].group)
+            self.docks.dock(self.channel_dock, "left",    # 通道并进同一列，按需要点页签切
                             self.docks.panels["brushes"].group)
         except Exception:
             pass
