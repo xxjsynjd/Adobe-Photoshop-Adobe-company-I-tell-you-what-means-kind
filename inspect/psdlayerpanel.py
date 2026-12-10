@@ -545,8 +545,9 @@ class LayerPanel(ttk.Frame):
         for w in (lthumb, lhole):          # Ctrl+点缩略图：载入该层轮廓为选区
             w.bind("<Control-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i))
             # 悬停：指针变小手 + 格子内缘画虚线框，提示这块能点着载入选区
-            w.bind("<Enter>", lambda e, i=iid: self._thumb_hover(i, True))
-            w.bind("<Leave>", lambda e, i=iid: self._thumb_hover(i, False))
+            w.bind("<Enter>", lambda e, i=iid: self._thumb_hover(i, True, e))
+            w.bind("<Motion>", lambda e, i=iid: self._thumb_hover(i, True, e))
+            w.bind("<Leave>", lambda e, i=iid: self._thumb_hover(i, False, e))
 
     # ---------------- 选中 ----------------
     def select(self, iid, shift=False):
@@ -672,8 +673,12 @@ class LayerPanel(ttk.Frame):
         self._drop_icon(hot)
 
     # ---------------- 缩略图悬停：小手 + 虚线框 ----------------
-    def _thumb_hover(self, iid, on):
-        self._hover_thumb = iid if on else (None if self._hover_thumb == iid else self._hover_thumb)
+    def _thumb_hover(self, iid, on, e=None):
+        if on:
+            self._hover_thumb = iid
+            self._hover_xy = (e.x, e.y) if e is not None else getattr(self, "_hover_xy", (16, 16))
+        elif self._hover_thumb == iid:
+            self._hover_thumb = None
         self._thumb_dash()
 
     def _thumb_dash(self):
@@ -689,8 +694,13 @@ class LayerPanel(ttk.Frame):
                     continue
                 w = int(cv.cget("width"))
                 h = int(cv.cget("height"))
+                x, y = getattr(self, "_hover_xy", (w // 2, h // 2))
+                # 小虚线框挂在手的右下角（不是套在缩略图外框上）
+                s = 10
+                x0 = min(max(x + 13, 1), max(1, w - s - 2))
+                y0 = min(max(y + 12, 1), max(1, h - s - 2))
                 col = "#FFFFFF" if k in self._sel_set else "#1B1B1B"
-                cv.create_rectangle(1, 1, w - 2, h - 2, outline=col, dash=(3, 2),
+                cv.create_rectangle(x0, y0, x0 + s, y0 + s, outline=col, dash=(2, 2),
                                     width=1, tags="dash")
             except Exception:
                 pass
