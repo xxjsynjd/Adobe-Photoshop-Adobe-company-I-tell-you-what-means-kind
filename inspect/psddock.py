@@ -298,6 +298,8 @@ class DockPanel(tk.Frame):
             if self.floating:
                 self._drag["fx"] = self.winfo_x()
                 self._drag["fy"] = self.winfo_y()
+                self._drag["fw"] = self.winfo_width()
+                self._drag["fh"] = self.winfo_height()
             self.mgr.begin_drag(self)
         return "break"
 
@@ -311,7 +313,15 @@ class DockPanel(tk.Frame):
         if not d["moved"]:
             return
         if self.floating:
-            self.wm_geometry("+%d+%d" % (d["fx"] + dx, d["fy"] + dy))
+            if getattr(self.mgr, "FLOAT_INWIN", False):
+                self.place(x=d["fx"] + dx, y=d["fy"] + dy,
+                           width=self.winfo_width(), height=self.winfo_height())
+                try:
+                    self.lift()
+                except Exception:
+                    pass
+            else:
+                self.wm_geometry("+%d+%d" % (d["fx"] + dx, d["fy"] + dy))
         else:
             self.mgr.drag_hint(e.x_root, e.y_root)
 
@@ -606,11 +616,20 @@ class DockManager:
             if not any(k[1] == gid for k in self._cells):
                 self._hide_tabs(gid)
         for p in self.panels.values():
-            if p.floating or p.hidden:
+            if p.hidden:
                 try:
                     p.place_forget()
                 except Exception:
                     pass
+                continue
+            if p.floating:
+                if self.FLOAT_INWIN and p.float_geo:
+                    self._place_float(p, *self._geo_tuple(p.float_geo))
+                else:
+                    try:
+                        p.place_forget()
+                    except Exception:
+                        pass
         self._place_splitters(W, H, band, left_w, right_w)
 
     # ---------- 面板尺寸拖拽（Adobe 那样直接拖面板边改变大小） ----------
@@ -886,6 +905,13 @@ class DockManager:
             except Exception:
                 pass
 
+    def _geo_tuple(self, geo):
+        m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", str(geo or ""))
+        if not m:
+            return None
+        g = m.groups()
+        return int(g[2]), int(g[3]), int(g[0]), int(g[1])
+
     def _clamp_float(self, x, y, w, h):
         """浮窗不许跑出工作区：先夹尺寸，再夹位置。"""
         try:
@@ -899,57 +925,41 @@ class DockManager:
         y = max(wy, min(y, wy + max(wh - h, 0)))
         return x, y, w, h
 
+    FLOAT_INWIN = True   # 主窗是 override-redirect 全屏窗，OS 级浮窗永远被压在它下面，
+                         # 所以浮窗改成主窗内的浮层：看得见、能拖、能改大小、松手还能并回。
+
+    def _place_float(self, panel, x, y, w, h):
+        try:
+            wx, wy = self.work.winfo_rootx(), self.work.winfo_rooty()
+            panel.place(x=int(x) - wx, y=int(y) - wy, width=int(w), height=int(h))
+            panel.lift()
+        except Exception:
+            pass
+
     def float_panel(self, panel, x=None, y=None, w=None, h=380):
         try:
             try:
                 panel.place_forget()
             except Exception:
                 pass
-            self.studio.tk.call("wm", "manage", panel._w)
             panel.floating = True
             panel.tabbed = False
-            try:
-                self.studio.tk.call("wm", "overrideredirect", panel._w, True)
-            except Exception:
-                pass
             x = x if x is not None else self.studio.winfo_pointerx() - 40
             y = y if y is not None else self.studio.winfo_pointery() - 10
             if w is None:
                 w = int(getattr(panel, "full_width", 300) or 300)
             x, y, w, h = self._clamp_float(int(x), int(y), int(w), int(h))
-            panel.apply_layout()            # 标题条回来，浮窗才有把手
-            panel.wm_geometry("%dx%d+%d+%d" % (w, h, x, y))
             panel.float_geo = "%dx%d+%d+%d" % (w, h, x, y)
+            panel.apply_layout()            # 标题条回来，浮窗才有把手
             try:
                 panel.configure(highlightthickness=1, highlightbackground=self.accent)
-            except Exception:
-                pass
-            # manage + overrideredirect 之后窗口是「未映射」状态，光 lift 不会画出来，
-            # 必须显式 deiconify 一次，拖出来的浮窗才会当场出现（而不是等下次启动）
-            try:
-                panel.update_idletasks()
-            except Exception:
-                pass
-            try:
-                panel.tk.call("wm", "deiconify", panel._w)
-            except Exception:
-                pass
-            try:
-                panel.deiconify()
-            except Exception:
-                pass
-            try:
-                panel.tk.call("wm", "attributes", panel._w, "-topmost", True)
-            except Exception:
-                pass
-            try:
-                panel.lift()
             except Exception:
                 pass
             for _z, seq in self.order.items():
                 if panel in seq:
                     seq.remove(panel)
             self.relayout()
+            self._place_float(panel, x, y, w, h)
             self.save_layout()
             return True
         except Exception as e:
@@ -1141,10 +1151,17 @@ class DockManager:
             return
         hit = self.hit_test(xr, yr)
         if p.floating:
-            try:
-                p.float_geo = p.wm_geometry()
-            except Exception:
-                pass
+            if self.FLOAT_INWIN:
+                try:
+                    p.float_geo = "%dx%d+%d+%d" % (p.winfo_width(), p.winfo_height(),
+                                                  p.winfo_rootx(), p.winfo_rooty())
+                except Exception:
+                    pass
+            else:
+                try:
+                    p.float_geo = p.wm_geometry()
+                except Exception:
+                    pass
             if hit:
                 self.dock(p, hit["zone"], hit.get("group"), hit.get("index"), hit.get("col"))
             self.save_layout()
