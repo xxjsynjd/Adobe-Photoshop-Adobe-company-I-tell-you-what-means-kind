@@ -66,6 +66,24 @@ def _cell(master, w=CELL_W, h=CELL_W, border="#cfcfcf", thick=1, bg="#ffffff"):
     return box, lab
 
 
+def _thumb_cell(master, w=CELL_W, h=CELL_W, border="#b9b9b9", photo=None, glyph=""):
+    """缩略图格子：内层用 Canvas，方便在图片边上画一圈虚线（载入选区热区提示）。"""
+    box = tk.Frame(master, width=w, height=h, bg="#ffffff", highlightthickness=1,
+                   highlightbackground=border, bd=0, cursor="hand2")
+    box.pack_propagate(False)
+    cv = tk.Canvas(box, width=w - 2, height=h - 2, bg="#ffffff", bd=0,
+                   highlightthickness=0, cursor="hand2")
+    cv.pack(fill="both", expand=True)
+    if photo is not None:
+        cv.create_image((w - 2) // 2, (h - 2) // 2, image=photo, tags="img")
+        cv.image = photo
+    elif glyph:
+        cv.create_text((w - 2) // 2, (h - 2) // 2, text=glyph, fill="#8a8a8a", tags="img")
+    cv.box = box
+    box.canvas = cv
+    return box, cv
+
+
 def _photo_for(img, w, h):
     """把 PIL 图缩进 w×h 的棋盘格子里，返回 PhotoImage（失败返回 None）。"""
     if ImageTk is None or img is None:
@@ -89,6 +107,7 @@ class LayerPanel(ttk.Frame):
         self._sel = None
         self._sel_set = []      # Shift 多选：按点击顺序存 iid
         self._drag_src = None   # 拖行到图标的状态
+        self._hover_thumb = None  # 指针停在哪个缩略图格子上
         self._rows = {}          # iid -> dict(row, name, meta, chk, lthumb, mthumb, chain, maskcell)
         self._order = []
         # 图层列表要四行起步才像 PS：给底部条带一个够用的默认高度
@@ -296,6 +315,7 @@ class LayerPanel(ttk.Frame):
 
     def rebuild(self, psd, paths, styles, locks, nodes):
         prev = self._sel
+        self._hover_thumb = None
         for w in self.inner.winfo_children():
             w.destroy()
         self._rows.clear()
@@ -499,14 +519,9 @@ class LayerPanel(ttk.Frame):
         chain = self._chain_cell(row, mask)
         chain.grid(row=0, column=3, sticky="w")
 
-        lthumb, lhole = _cell(row, CELL_W, CELL_W, border="#b9b9b9")
         lph = self._layer_photo(layer) if layer is not None else self._doc_photo()
-        if lph is not None:
-            lhole.configure(image=lph)
-            lhole.image = lph
-        else:
-            lhole.configure(text="" if layer is None else "▣", fg="#8a8a8a")
-        lthumb.label = lhole
+        lthumb, lhole = _thumb_cell(row, CELL_W, CELL_W, border="#b9b9b9", photo=lph,
+                                    glyph="" if lph is not None or layer is None else "▣")
         lthumb.grid(row=0, column=4, padx=(2, 3))
 
         maskcell = self._mask_cell(row, layer, mask, path)
@@ -523,11 +538,15 @@ class LayerPanel(ttk.Frame):
                   "row": row, "name": name_lbl, "meta": meta_lbl, "chk": chk,
                   "lthumb": lthumb, "mthumb": maskcell, "chain": chain, "mask": mask})
 
-        for w in (row, name_lbl, meta_lbl, lthumb):
+        for w in (row, name_lbl, meta_lbl, lthumb, lhole):
+            # 缩略图那个格子内层是 Canvas，不一起绑的话点图片本身不会选中图层
             w.bind("<ButtonPress-1>", lambda e, i=iid: self._row_press(e, i))
             w.bind("<Double-1>", lambda e: self.tab.on_double())
         for w in (lthumb, lhole):          # Ctrl+点缩略图：载入该层轮廓为选区
             w.bind("<Control-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i))
+            # 悬停：指针变小手 + 格子内缘画虚线框，提示这块能点着载入选区
+            w.bind("<Enter>", lambda e, i=iid: self._thumb_hover(i, True))
+            w.bind("<Leave>", lambda e, i=iid: self._thumb_hover(i, False))
 
     # ---------------- 选中 ----------------
     def select(self, iid, shift=False):
@@ -572,6 +591,12 @@ class LayerPanel(ttk.Frame):
                         lab.configure(bg=bg)
                     except Exception:
                         pass
+                cv = getattr(w, "canvas", None)
+                if cv is not None:                     # 缩略图换成了 Canvas
+                    try:
+                        cv.configure(bg=bg)
+                    except Exception:
+                        pass
             r["name"].configure(fg=fg)
             r["meta"].configure(fg=mtfg)
             chk = r.get("chk")
@@ -579,6 +604,7 @@ class LayerPanel(ttk.Frame):
                 chk.configure(bg=bg, activebackground=bg)
                 for child in chk.winfo_children():
                     child.configure(bg=bg) if "bg" in child.keys() else None
+        self._thumb_dash()
 
     # ---------------- 拖行到图标 ----------------
     DRAG_ICONS = ("trash", "newlayer", "newgroup")
@@ -644,6 +670,30 @@ class LayerPanel(ttk.Frame):
         if not d.get("arm") or not hot:
             return
         self._drop_icon(hot)
+
+    # ---------------- 缩略图悬停：小手 + 虚线框 ----------------
+    def _thumb_hover(self, iid, on):
+        self._hover_thumb = iid if on else (None if self._hover_thumb == iid else self._hover_thumb)
+        self._thumb_dash()
+
+    def _thumb_dash(self):
+        iid = getattr(self, "_hover_thumb", None)
+        for k, r in self._rows.items():
+            cell = r.get("lthumb")
+            cv = getattr(cell, "canvas", None) if cell is not None else None
+            if cv is None:
+                continue
+            try:
+                cv.delete("dash")
+                if k != iid:
+                    continue
+                w = int(cv.cget("width"))
+                h = int(cv.cget("height"))
+                col = "#FFFFFF" if k in self._sel_set else "#1B1B1B"
+                cv.create_rectangle(1, 1, w - 2, h - 2, outline=col, dash=(3, 2),
+                                    width=1, tags="dash")
+            except Exception:
+                pass
 
     # ---------------- Ctrl+点缩略图：载入轮廓选区 ----------------
     def _thumb_ctrl(self, e, iid):
