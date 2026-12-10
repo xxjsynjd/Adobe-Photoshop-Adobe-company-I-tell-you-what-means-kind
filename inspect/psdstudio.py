@@ -947,6 +947,8 @@ class Studio(tk.Tk):
             self.docks.dock(self.brush_dock, "left")      # 画笔预设自成一列
             self.docks.dock(self.history_dock, "left",    # 历史记录并进画笔那一列的标签页
                             self.docks.panels["brushes"].group)
+            # 右栏顺序按 PS：图层/路径 在最右，信息在它左边
+            self.docks.dock(self.docks.panels["info"], "right")
         except Exception:
             pass
         try:      # 面板都注册完了，窗口 ▸ 面板 立刻按真实清单重建一次

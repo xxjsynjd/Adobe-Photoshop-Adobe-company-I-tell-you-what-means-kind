@@ -535,6 +535,23 @@ class DockManager:
                     seq.remove(p)
         return [p for p in self.order.get(zone, []) if not p.floating and not p.hidden]
 
+    def _order_columns(self, zone, seen=None):
+        """按 order 原始顺序出列：同 group 合成一列（标签页），跨区重复的丢掉。"""
+        cols, idx = [], {}
+        for p in self.order.get(zone, []):
+            if p.floating or p.hidden:
+                continue
+            if seen is not None:
+                if p.key in seen:
+                    continue
+                seen.add(p.key)
+            g = p.group or p.key
+            if g not in idx:
+                idx[g] = len(cols)
+                cols.append((g, []))
+            cols[idx[g]][1].append(p)
+        return cols
+
     def _columns(self, zone):
         seq = self._visible(zone)
         cols, idx = [], {}
@@ -571,47 +588,35 @@ class DockManager:
         self._dbg = (W, H, band, [(p.key, getattr(p, "dock_height", None)) for p in bottom])
         Hh = max(H - band, 40)
 
-        def _mlist(*keys):
-            out = []
-            for k in keys:
-                q = self.panels.get(k)
-                if q is not None and not q.floating and not q.hidden:
-                    out.append(q)
-            return out
-
-        def _grp(zone, keys, x, w):
-            ms = _mlist(*keys)
-            if not ms:
-                return False
-            gid = ms[0].group or ("col_%s" % ms[0].key)
-            for q in ms:
-                q.group = gid
-                q.zone = zone
-            self.active.setdefault(gid, ms[0].key)
-            self._place_group(zone, gid, ms, x, 0, self._col_width(ms),
-                              H if zone == "left" else Hh)
-            return True
-
-        # 固定三栏：左工具条 74 + 左(画笔/历史) 250 | 文档区 | 右(图层/路径) 300 + 右(信息) 250
-        # 位置全部算出来再落，不再依赖 order/group 在多次 relayout 之间的残留状态。
-        tools_w = 74 if _mlist("tools") else 0
-        lw2 = 250 if _mlist("brushes", "history") else 0
-        rw1 = 300 if _mlist("layers", "paths") else 0
-        rw2 = 250 if _mlist("info") else 0
-        _grp("left", ["tools"], 0, tools_w)
-        _grp("left", ["brushes", "history"], tools_w, lw2)
-        _grp("right", ["layers", "paths"], W - rw1 - rw2, rw1)
-        _grp("right", ["info"], W - rw2, rw2)
-        left_w = tools_w + lw2
-        right_w = rw1 + rw2
+        # 按 order 里的真实顺序排，拖动改顺序/并组才生效；本区列宽按面板 full_width 走
+        seen = set()
+        left_cols = self._order_columns("left", seen)
+        right_cols = self._order_columns("right", seen)
+        x = 0
+        left_w = 0
+        for g, ms in left_cols:
+            w = self._col_width(ms)
+            self._place_group("left", g, ms, x, 0, w, H)
+            x += w
+            left_w = x
+        total_r = sum(self._col_width(ms) for _g, ms in right_cols)
+        x = max(W - total_r, 0)
+        for g, ms in right_cols:
+            w = self._col_width(ms)
+            self._place_group("right", g, ms, x, 0, w, Hh)
+            x += w
+        right_w = total_r
         nb = getattr(self.studio, "nb", None)
         if nb is not None:
             nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=Hh)
         if bottom:
-            # 底部条带铺满整幅宽度：左列与右列都在 H-band 处收口，
-            # 若从 left_w 起铺，左列下方就会剩一块窗底色空档（面板交界的"空隙"）。
-            self._layout_bottom(bottom, 0, W, H, band)
-
+            cols = self._order_columns("bottom", seen)
+            y = max(H - band, 0)
+            gap = 0
+            for g, ms in cols:
+                w = sum(1 for _ in ms) and (W - gap) if len(cols) == 1 else (W // max(len(cols), 1))
+                self._place_group("bottom", g, ms, gap, y, max(w, 40), band)
+                gap += w
         for gid in list(self._tab_frames):
             if not any(k[1] == gid for k in self._cells):
                 self._hide_tabs(gid)
@@ -891,7 +896,11 @@ class DockManager:
                     seq.insert(seq.index(cols[col][1][0]), panel)
         else:
             panel.group = group
-            seq.append(panel)               # 组里按标签顺序追加
+            members = [q for q in seq if (q.group or q.key) == group]
+            if index is not None and 0 <= index < len(members):
+                seq.insert(seq.index(members[index]), panel)   # 按落点插进组内顺序
+            else:
+                seq.append(panel)           # 组里按标签顺序追加
             self.active[group] = panel.key  # 新并进来的这页成为当前页
         panel.collapsed = panel.autohide
         self.relayout()
@@ -1317,6 +1326,27 @@ class DockManager:
             for p in self.panels.values():
                 if (p.group or p.key) == g:
                     p.zone = z
+        # 组 id 归一：旧配置里可能留着串了区的组名（比如工具条和历史记录共用 col_brushes），
+        # 直接沿用它会把两列并成一列、顺序也乱。这里按 (区, 旧组名) 重新编号，保证全局唯一。
+        gmap, used = {}, set()
+        old_active = dict(self.active or {})
+        for p in self.panels.values():
+            old = p.group or p.key
+            k = (p.zone, old)
+            if k not in gmap:
+                base = "g_%s_%d" % (p.zone[:1], len(gmap) + 1)
+                while base in used:
+                    base += "_"
+                used.add(base)
+                gmap[k] = base
+            p.group = gmap[k]
+        self.active = {}
+        for p in self.panels.values():
+            g = p.group
+            self.active.setdefault(g, p.key)
+            for (z, oldg), newg in gmap.items():
+                if newg == g and old_active.get(oldg) == p.key:
+                    self.active[g] = p.key
         for z in ("left", "right", "bottom"):
             keys = order.get(z) or []
             seq = [self.panels[k] for k in keys
