@@ -302,7 +302,6 @@ class LayerPanel(ttk.Frame):
             import traceback, sys
             print("[PF] rebuild walk 失败: %r" % (psd,), file=sys.stderr)
             traceback.print_exc()
-            traceback.print_exc(file=open(os.path.expanduser("~/pf_walk_err.txt"), "a"))
         if prev in self._rows:
             self.select(prev)
         else:
