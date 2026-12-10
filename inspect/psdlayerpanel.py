@@ -190,9 +190,22 @@ class LayerPanel(ttk.Frame):
             return None
         return tab
 
+    def _multi(self):
+        try:
+            return len(self.selected_layers()) > 1
+        except Exception:
+            return False
+
     def on_delete(self):
         tab = self._tab_or_status()
         if tab is None:
+            return
+        if self._multi():                 # 多选时按钮跟拖拽一样，一次处理全部选中层
+            lays = self.selected_layers()
+            from tkinter import messagebox as _mb
+            if not _mb.askyesno("删除图层", "删除选中的 %d 个图层？" % len(lays), parent=self):
+                return
+            self._delete_many(tab, lays)
             return
         import psdlayers_ui as U
         U.delete_selected(tab)
@@ -201,12 +214,18 @@ class LayerPanel(ttk.Frame):
         tab = self._tab_or_status()
         if tab is None:
             return
+        if self._multi():
+            self._dup_many(tab, self.selected_layers())
+            return
         import psdlayers_ui as U
         U.new_layer_quick(tab)
 
     def on_new_group(self):
         tab = self._tab_or_status()
         if tab is None:
+            return
+        if self._multi():
+            self._group_many(tab, self.selected_layers())
             return
         import psdlayers_ui as U
         U.new_group(tab)
@@ -310,7 +329,17 @@ class LayerPanel(ttk.Frame):
             import traceback, sys
             print("[PF] rebuild walk 失败: %r" % (psd,), file=sys.stderr)
             traceback.print_exc()
-        if prev in self._rows:
+        prev_set = [k for k in (getattr(self, "_sel_set", None)
+                                or ([self._sel] if self._sel else []))
+                    if k in self._rows]
+        if prev_set:
+            # 刷新（改不透明度、删除等）后保持整批选中，别塌成只有一行
+            self._sel_set = prev_set
+            self._sel = self._sel if self._sel in prev_set else prev_set[-1]
+            self._sel_path = self._rows_path.get(self._sel)
+            self._paint_sel()
+            self._sync_controls(self.nodes.get(self._sel))
+        elif prev in self._rows:
             self.select(prev)
         else:
             keep = None
@@ -497,6 +526,8 @@ class LayerPanel(ttk.Frame):
         for w in (row, name_lbl, meta_lbl, lthumb):
             w.bind("<ButtonPress-1>", lambda e, i=iid: self._row_press(e, i))
             w.bind("<Double-1>", lambda e: self.tab.on_double())
+        for w in (lthumb, lhole):          # Ctrl+点缩略图：载入该层轮廓为选区
+            w.bind("<Control-Button-1>", lambda e, i=iid: self._thumb_ctrl(e, i))
 
     # ---------------- 选中 ----------------
     def select(self, iid, shift=False):
@@ -511,6 +542,17 @@ class LayerPanel(ttk.Frame):
         self._sel_set = cur
         self._sel = iid if iid in cur else cur[-1]
         self._sel_path = getattr(self, "_rows_path", {}).get(self._sel)
+        self._paint_sel()
+        self._sync_controls(self.nodes.get(iid))
+        tab = getattr(self, "tab", None)
+        if tab is not None:
+            try:
+                import psdedit_ui as _EDU
+                tab.after(60, lambda: tab.winfo_exists() and _EDU.refresh_transform_widget(tab))
+            except Exception:
+                pass
+
+    def _paint_sel(self):
         for k, r in self._rows.items():
             on = (k in self._sel_set)
             bg = SEL_BG if on else "#ffffff"
@@ -537,22 +579,16 @@ class LayerPanel(ttk.Frame):
                 chk.configure(bg=bg, activebackground=bg)
                 for child in chk.winfo_children():
                     child.configure(bg=bg) if "bg" in child.keys() else None
-        self._sync_controls(self.nodes.get(iid))
-        tab = getattr(self, "tab", None)
-        if tab is not None:
-            try:
-                import psdedit_ui as _EDU
-                tab.after(60, lambda: tab.winfo_exists() and _EDU.refresh_transform_widget(tab))
-            except Exception:
-                pass
 
     # ---------------- 拖行到图标 ----------------
     DRAG_ICONS = ("trash", "newlayer", "newgroup")
 
     def _row_press(self, e, iid):
         self.select(iid, shift=bool(e.state & 0x0001))
+        alt = bool(e.state & (0x0008 | 0x20000))     # X11 Mod1 / Tk AltMask
+        self._ghost_clear()
         self._drag_src = {"iid": iid, "x": e.x_root, "y": e.y_root,
-                          "arm": False, "hot": None}
+                          "arm": False, "hot": None, "alt": alt}
 
     def _icon_at(self, xr, yr):
         for kind in self.DRAG_ICONS:
@@ -584,6 +620,9 @@ class LayerPanel(ttk.Frame):
             if abs(e.x_root - d["x"]) < 8 and abs(e.y_root - d["y"]) < 8:
                 return
             d["arm"] = True
+        if d.get("alt"):                  # Alt：拖到画布上松手 = 复制到指针处
+            self._ghost_draw(d["iid"], e.x_root, e.y_root)
+            return
         hot = self._icon_at(e.x_root, e.y_root)
         if hot != d.get("hot"):
             self._hl_icon(d.get("hot"), False)
@@ -595,11 +634,158 @@ class LayerPanel(ttk.Frame):
         if not d:
             return
         self._drag_src = None
+        if d.get("alt"):
+            self._ghost_clear()
+            if d.get("arm"):
+                self._alt_dup_to(e, d)
+            return
         hot = d.get("hot")
         self._hl_icon(hot, False)
         if not d.get("arm") or not hot:
             return
         self._drop_icon(hot)
+
+    # ---------------- Ctrl+点缩略图：载入轮廓选区 ----------------
+    def _thumb_ctrl(self, e, iid):
+        import numpy as np
+        import psdedit as E
+        tab = self._doc_tab()
+        lay = (self._rows.get(iid) or {}).get("layer")
+        if tab is None or lay is None:
+            return "break"                     # 合成行没有图层，直接吞掉事件
+        src, left, top = E.layer_pixels(lay)
+        if src is None:
+            tab.studio.status("「%s」是组，没有像素轮廓" % getattr(lay, "name", "?"))
+            return "break"
+        a = np.array(src.split()[-1])          # alpha = 图层轮廓
+        h, w = a.shape
+        m = np.zeros((tab.psd.height, tab.psd.width), bool)
+        x0, y0 = max(0, left), max(0, top)
+        x1, y1 = min(tab.psd.width, left + w), min(tab.psd.height, top + h)
+        if x1 > x0 and y1 > y0:
+            m[y0:y1, x0:x1] = a[y0 - top:y1 - top, x0 - left:x1 - left] > 0
+        if not m.any():
+            tab.studio.status("「%s」的轮廓为空" % lay.name)
+            return "break"
+        import psdmenus as M
+        M._set_mask(tab, m, "已载入图层「%s」轮廓为选区（%d px）" % (lay.name, int(m.sum())))
+        return "break"
+
+    # ---------------- Alt 拖动：复制到指针处 ----------------
+    GHOST = "pfdrag_ghost"
+
+    def _doc_tab(self):
+        tab = getattr(self, "tab", None)
+        return tab if (tab is not None and hasattr(tab, "canvas")) else None
+
+    def _canvas_hit(self, tab, xr, yr):
+        """屏幕坐标 -> 文档坐标；不在画布范围内返回 None。"""
+        try:
+            cv = tab.canvas
+            cx = xr - cv.winfo_rootx()
+            cy = yr - cv.winfo_rooty()
+            if not (0 <= cx < cv.winfo_width() and 0 <= cy < cv.winfo_height()):
+                return None
+            return (int((cx - tab.ox) / tab.scale), int((cy - tab.oy) / tab.scale))
+        except Exception:
+            return None
+
+    def _ghost_clear(self, tab=None):
+        tab = tab or self._doc_tab()
+        if tab is None:
+            return
+        try:
+            tab.canvas.delete(self.GHOST)
+        except Exception:
+            pass
+
+    def _ghost_draw(self, iid, xr, yr):
+        import psdedit as E
+        tab = self._doc_tab()
+        if tab is None:
+            return
+        self._ghost_clear(tab)
+        lay = (self._rows.get(iid) or {}).get("layer")
+        if lay is None:
+            return
+        src, left, top = E.layer_pixels(lay)
+        if src is None:
+            return
+        pt = self._canvas_hit(tab, xr, yr)
+        if pt is None:
+            return
+        w, h = src.size
+        nx, ny = self._place(left, top, w, h, pt[0], pt[1], tab.psd.width, tab.psd.height)
+        x0 = tab.ox + nx * tab.scale
+        y0 = tab.oy + ny * tab.scale
+        x1 = x0 + w * tab.scale
+        y1 = y0 + h * tab.scale
+        for dx, dy, col in ((0, 0, "#000000"), (1, 1, "#FFFFFF")):
+            tab.canvas.create_rectangle(x0 + dx, y0 + dy, x1 - dx, y1 - dy,
+                                        outline=col, dash=(4, 3), width=1,
+                                        tags=self.GHOST)
+
+    @staticmethod
+    def _place(left, top, w, h, ix, iy, cw, ch):
+        """把 w×h 的块居中摆到指针 (ix,iy)，再夹进画布内。"""
+        nx = int(ix - w // 2)
+        ny = int(iy - h // 2)
+        nx = 0 if cw <= w else max(0, min(nx, cw - w))
+        ny = 0 if ch <= h else max(0, min(ny, ch - h))
+        return nx, ny
+
+    def _alt_dup_to(self, e, d):
+        import psdedit as E
+        import psdlayers_ui as U
+        from psd_tools.api.layers import PixelLayer
+        tab = self._doc_tab()
+        if tab is None:
+            return
+        pt = self._canvas_hit(tab, e.x_root, e.y_root)
+        if pt is None:
+            tab.studio.status("Alt 拖动：要把图层拖到画布上再松手")
+            return
+        lays = self.selected_layers()
+        if not lays:
+            return
+        # 以按下那一行为基准算整体位移，多选时整批保持相对位置
+        base = (self._rows.get(d["iid"]) or {}).get("layer") or lays[0]
+        src0, l0, t0 = E.layer_pixels(base)
+        if src0 is None:
+            src0, l0, t0 = E.layer_pixels(lays[0])
+            if src0 is None:
+                tab.studio.status("选中的图层没有像素，复制不了")
+                return
+        dx = pt[0] - (l0 + src0.width // 2)
+        dy = pt[1] - (t0 + src0.height // 2)
+        made = []
+        for lay in lays:
+            if lay.is_group():
+                continue
+            try:
+                src, left, top = E.layer_pixels(lay)
+                if src is None:
+                    continue
+                w, h = src.size
+                nx, ny = self._place(left, top, w, h, left + dx + w // 2,
+                                     top + dy + h // 2, tab.psd.width, tab.psd.height)
+                dup = PixelLayer.frompil(src.copy(), tab.psd, "tmp", top=ny, left=nx)
+                try:                       # RGB 文档里 frompil 会把 alpha 拍平，补回来
+                    E._keep_alpha(dup, src.copy())
+                except Exception:
+                    pass
+                dup.name = f"{lay.name} 副本"
+                j, cur = self._root_entry(tab, lay)
+                # psd 的根列表是「底 -> 顶」，插到 +1 才是叠在源层上面
+                tab.psd.insert((len(list(tab.psd)) if j is None else j) + 1, dup)
+                made.append(dup)
+            except Exception:
+                pass
+        if not made:
+            tab.studio.status("选中的图层没有像素，复制不了")
+            return
+        U.after_layer_change(tab, "Alt 拖动复制了 %d 个图层到 (%d, %d)"
+                             % (len(made), pt[0], pt[1]), reselect=made[-1])
 
     def selected_layers(self):
         ids = list(getattr(self, "_sel_set", []) or ([self._sel] if self._sel else []))
@@ -818,28 +1004,39 @@ class LayerPanel(ttk.Frame):
     def _on_op_drag(self, _=None):
         self.op_lbl.configure(text=f"{self.op_var.get():.0f}%")
 
-    def apply_opacity(self):
+    def _targets(self):
+        """当前操作对象：多选就整批，单选就那一个。"""
+        lays = self.selected_layers()
+        if lays:
+            return lays
         layer = self.active()
-        if layer is None:
+        return [layer] if layer is not None else []
+
+    def apply_opacity(self):
+        lays = self._targets()
+        if not lays:
             return
         pct = int(round(self.op_var.get()))
         try:
-            layer.opacity = int(round(pct / 100 * 255))
+            for layer in lays:
+                layer.opacity = int(round(pct / 100 * 255))
         except Exception as e:
             self.tab.studio.status(f"设置不透明度失败：{e}")
             return
         self.tab.mark_dirty()
         self.tab.refresh()
-        self.tab.studio.status(f"「{layer.name}」不透明度 → {pct}%")
+        who = ("「%s」" % lays[0].name) if len(lays) == 1 else ("%d 个图层" % len(lays))
+        self.tab.studio.status(f"{who}不透明度 → {pct}%")
 
     def apply_blend(self):
-        layer = self.active()
-        if layer is None:
+        lays = self._targets()
+        if not lays:
             return
         name = self.blend_var.get()
         try:
             from psd_tools.constants import BlendMode
-            layer.blend_mode = getattr(BlendMode, L._PSD_ENUM.get(name, "NORMAL"))
+            for layer in lays:
+                layer.blend_mode = getattr(BlendMode, L._PSD_ENUM.get(name, "NORMAL"))
         except Exception as e:
             self.tab.studio.status(f"设置混合模式失败：{e}")
             return
@@ -849,7 +1046,8 @@ class LayerPanel(ttk.Frame):
             pass
         self.tab.mark_dirty()
         self.tab.refresh()
-        self.tab.studio.status(f"「{layer.name}」混合模式 → {name}")
+        who = ("「%s」" % lays[0].name) if len(lays) == 1 else ("%d 个图层" % len(lays))
+        self.tab.studio.status(f"{who}混合模式 → {name}")
 
     def active(self):
         nodes = getattr(self.tab, "nodes", None) or self.nodes
