@@ -699,9 +699,10 @@ class LayerPanel(ttk.Frame):
                 s = 10
                 x0 = min(max(x + 13, 1), max(1, w - s - 2))
                 y0 = min(max(y + 12, 1), max(1, h - s - 2))
-                col = "#FFFFFF" if k in self._sel_set else "#1B1B1B"
-                cv.create_rectangle(x0, y0, x0 + s, y0 + s, outline=col, dash=(2, 2),
+                cv.create_rectangle(x0, y0, x0 + s, y0 + s, fill="#FFFFFF",
+                                    outline="#1B1B1B", dash=(2, 2),
                                     width=1, tags="dash")
+                cv.tag_raise("dash")
             except Exception:
                 pass
 
