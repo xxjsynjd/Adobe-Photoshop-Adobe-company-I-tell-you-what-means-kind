@@ -855,6 +855,9 @@ class Studio(tk.Tk):
                 except Exception:
                     pass
         self.bind("<Map>", self._on_map)
+        if os.environ.get("PHOTOFORGE_DUMP"):
+            self.after(1500, self._dump_layout)
+            self.after(6000, self._dump_layout2)
         # overrideredirect 之后 WM 不再给这个窗口分键盘焦点，只能自己抢
         self.bind("<Button-1>", self._click_focus, add="+")
         self.after(400, self.grab_focus)
@@ -1376,6 +1379,44 @@ class Studio(tk.Tk):
                         pass
         except Exception:
             pass
+
+
+    def _dump_layout2(self):
+        """第二次转储（窗口最大化、布局稳定后），覆盖写同一文件并加标记。"""
+        try:
+            self._dump_layout()
+            p = os.path.expanduser("~/pf_layout.txt")
+            data = open(p).read()
+            open(p, "w").write("== settled ==\n" + data)
+        except Exception:
+            pass
+
+    def _dump_layout(self):
+        """调试：把停靠面板与文档区的实际几何写进 ~/pf_layout.txt。"""
+        try:
+            rows = []
+            rows.append("studio %dx%d" % (self.winfo_width(), self.winfo_height()))
+            try:
+                rows.append("work %dx%d" % (self.docks.work.winfo_width(), self.docks.work.winfo_height()))
+                rows.append("dbg %r" % (getattr(self.docks, "_dbg", None),))
+            except Exception:
+                pass
+            nb = getattr(self, "nb", None)
+            if nb is not None:
+                rows.append("nb %d %d %d %d" % (nb.winfo_x(), nb.winfo_y(),
+                                                nb.winfo_width(), nb.winfo_height()))
+            dm = getattr(self, "docks", None)
+            if dm is not None:
+                for k, p in dm.panels.items():
+                    if p.floating or p.hidden:
+                        continue
+                    rows.append("panel %s %s %d %d %d %d collapsed=%s"
+                                % (p.key, p.zone, p.winfo_x(), p.winfo_y(),
+                                   p.winfo_width(), p.winfo_height(), p.collapsed))
+            with open(os.path.expanduser("~/pf_layout.txt"), "w") as f:
+                f.write("\n".join(rows) + "\n")
+        except Exception as e:
+            print("dump failed: %r" % (e,), file=sys.stderr)
 
     def set_drag_freeze(self, on):
         """拖标题栏期间把画布图像先藏起来：Expose 重绘只要刷空白，拖起来就不会一路拖影。"""

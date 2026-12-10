@@ -456,6 +456,8 @@ class DockManager:
         self.hdr_bg = "#E8E8E8"
         self.hdr_fg = "#1F1F1F"
         self.line = "#8A8A8A"
+        self._splits = {}
+        self._sp = None
         self._auto_job = None
         self._save_job = None
         self._relayout_job = None
@@ -548,6 +550,7 @@ class DockManager:
         bottom = self._visible("bottom")
         band = max([getattr(p, "dock_height", 190) for p in bottom] or [0])
         band = min(band, max(int(H * 0.45), 40)) if band else 0
+        self._dbg = (W, H, band, [(p.key, getattr(p, "dock_height", None)) for p in bottom])
         left_w = self._layout_zone("left", W, H, band)
         right_w = self._layout_zone("right", W, H, band)
         nb = getattr(self.studio, "nb", None)
@@ -555,6 +558,14 @@ class DockManager:
             nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=max(H - band, 1))
         if bottom:
             self._layout_bottom(bottom, left_w, W - left_w - right_w, H, band)
+            # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
+            try:
+                Hh = max(self.work.winfo_height(), 40)
+                if nb is not None:
+                    nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1),
+                             height=max(Hh - band, 1))
+            except Exception:
+                pass
         for gid in list(self._tab_frames):
             if not any(k[1] == gid for k in self._cells):
                 self._hide_tabs(gid)
@@ -564,11 +575,82 @@ class DockManager:
                     p.place_forget()
                 except Exception:
                     pass
+        self._place_splitters(W, H, band, left_w, right_w)
+
+    # ---------- 面板尺寸拖拽（Adobe 那样直接拖面板边改变大小） ----------
+    def _last_key(self, zone):
+        cols = self._columns(zone)
+        if not cols:
+            return None
+        g, members = cols[-1] if zone != "bottom" else cols[0]
+        act = self._active_panel(g, members)
+        return act.key
+
+    def _splitter(self, name, x, y, w, h, zone):
+        key = self._last_key(zone)
+        if key is None:
+            fr = self._splits.get(name)
+            if fr is not None:
+                fr.place_forget()
+            return
+        fr = self._splits.get(name)
+        if fr is None:
+            fr = tk.Frame(self.work, bg=self.line, bd=0, highlightthickness=0)
+            self._splits[name] = fr
+            fr.bind("<Button-1>", lambda e, z=zone: self._split_start(e, z))
+            fr.bind("<B1-Motion>", self._split_move)
+        fr.configure(cursor=("sb_v_double_arrow" if zone == "bottom" else "sb_h_double_arrow"))
+        fr.place(x=max(x, 0), y=max(y, 0), width=max(w, 3), height=max(h, 3))
+        try:
+            fr.lift()
+        except Exception:
+            pass
+
+    def _place_splitters(self, W, H, band, left_w, right_w):
+        if left_w > 0:
+            key = self._last_key("left")
+            if key:
+                h = H if self.panels[key].zone == "left" else H
+                self._splitter("left", left_w - 3, 0, 6, H, "left")
+        if right_w > 0:
+            self._splitter("right", W - right_w - 3, 0, 6, max(H - band, 40), "right")
+        if band > 0:
+            self._splitter("bottom", left_w, H - band - 3,
+                           max(W - left_w - right_w, 10), 6, "bottom")
+
+    def _split_start(self, e, zone):
+        key = self._last_key(zone)
+        if key is None:
+            self._sp = None
+            return
+        p = self.panels[key]
+        base = int(getattr(p, "dock_height" if zone == "bottom" else "full_width", 300))
+        self._sp = (zone, key, e.x_root, e.y_root, base)
+
+    def _split_move(self, e):
+        sp = getattr(self, "_sp", None)
+        if not sp:
+            return
+        zone, key, x0, y0, base = sp
+        p = self.panels.get(key)
+        if p is None:
+            return
+        if zone == "left":
+            p.full_width = max(120, min(int(base + (e.x_root - x0)), 600))
+        elif zone == "right":
+            p.full_width = max(120, min(int(base - (e.x_root - x0)), 600))
+        else:
+            p.dock_height = max(80, min(int(base - (e.y_root - y0)), 500))
+        self.relayout()
 
     def _layout_zone(self, zone, W, H, band):
         cols = self._columns(zone)
         total = sum(self._col_width(m) for _g, m in cols)
         x = 0 if zone == "left" else max(W - total, 0)
+        try:
+            H = max(self.work.winfo_height(), 40)
+        except Exception:
+            pass
         hmax = max(H - band, 40)
         for g, members in cols:
             w = self._col_width(members)
@@ -690,6 +772,13 @@ class DockManager:
         cols = self._columns("bottom")
         if not cols:
             return
+        # 以工作区"当前真实高度"为准，保证底边严丝合缝（不留一条窗底色）
+        try:
+            H = max(self.work.winfo_height(), 40)
+        except Exception:
+            pass
+        band = max(min(int(band), H), 40)
+        y = max(H - band, 0)
         if len(cols) == 1:
             ws = [W]
         else:
@@ -699,7 +788,7 @@ class DockManager:
         W = max(W, 1)
         x = x0
         for (g, members), w in zip(cols, ws):
-            self._place_group("bottom", g, members, x, H - band, w, band)
+            self._place_group("bottom", g, members, x, y, w, max(H - y, 40))
             x += w
 
     # ---------- 停靠 / 浮窗 ----------

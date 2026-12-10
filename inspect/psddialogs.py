@@ -33,13 +33,16 @@ class _Dlg(object):
         self.result = None
         self._var = tk.IntVar(self.top, 0)
         self._dx = self._dy = 0
+        self._w, self._h = int(w), int(h)
+        self._wmin, self._hmin = min(360, self._w), min(180, self._h)
         self.box = tk.Frame(self.top, bg=BG, width=w, height=h,
                             highlightthickness=1, highlightbackground="#222426")
         self.box.pack_propagate(False)
         self._titlebar(title)
         self._build()
-        self.box.place(relx=0.5, rely=0.5, anchor="center")
+        self._place_center()
         self.box.lift()
+        self._add_grip()
         try:
             self.top.grab_set()
         except Exception:
@@ -69,6 +72,73 @@ class _Dlg(object):
             x = max(0, e.x_root - self._dx - self.top.winfo_rootx())
             y = max(0, e.y_root - self._dy - self.top.winfo_rooty())
             self.box.place(x=x, y=y, anchor="nw")
+        except Exception:
+            pass
+
+    # -- 位置：首次居中，之后以左上角为原点（放大只往右下长，不动左上角）
+    def _place_center(self):
+        tw = max(self.top.winfo_width(), 2)
+        th = max(self.top.winfo_height(), 2)
+        self._x = max((tw - self._w) // 2, 0)
+        self._y = max((th - self._h) // 3, 0)          # 略偏上，接近 Adobe 习惯
+        self._apply_geo()
+
+    def _apply_geo(self):
+        self.box.place(x=self._x, y=self._y, anchor="nw",
+                       width=self._w, height=self._h)
+
+    # -- 可自定义大小：右边缘 / 下边缘 / 右下角三个拖拽区，左上角固定
+    def _add_grip(self):
+        def strip(x, y, anchor, relw, relh, w, h, cursor, axis):
+            f = tk.Frame(self.box, bg="#3b3f41", cursor=cursor, bd=0,
+                         highlightthickness=0)
+            kw = {"x" if isinstance(x, int) else "relx": x,
+                  "y" if isinstance(y, int) else "rely": y,
+                  "anchor": anchor}
+            if w:
+                kw["width"] = w
+            if h:
+                kw["height"] = h
+            if relw:
+                kw["relwidth"] = relw
+            if relh:
+                kw["relheight"] = relh
+            f.place(**kw)
+            f.bind("<Button-1>", lambda e, ax=axis: self._rz_start(e, ax))
+            f.bind("<B1-Motion>", lambda e, ax=axis: self._rz_move(e, ax))
+            f.lift()
+            return f
+
+        self._rz_e = strip(1.0, 0.0, "ne", 0, 1.0, 7, 0, "sb_h_double_arrow", "x")
+        self._rz_s = strip(0.0, 1.0, "sw", 1.0, 0, 0, 7, "sb_v_double_arrow", "y")
+        self.grip = tk.Label(self.box, text="◢", bg="#2f3234", fg="#d8d8d8",
+                             font=("Noto Sans CJK SC", 10),
+                             cursor="bottom_right_corner")
+        self.grip.place(relx=1.0, rely=1.0, anchor="se", width=18, height=18)
+        self.grip.bind("<Button-1>", lambda e: self._rz_start(e, "xy"))
+        self.grip.bind("<B1-Motion>", lambda e: self._rz_move(e, "xy"))
+        self.grip.lift()
+
+    def _rz_start(self, e, axis):
+        self._rz_axis = axis
+        self._zw, self._zh = self._w, self._h
+        self._zx, self._zy = e.x_root, e.y_root
+
+    def _rz_move(self, e):
+        axis = getattr(self, "_rz_axis", "xy")
+        try:
+            aw, ah = self.top.winfo_width(), self.top.winfo_height()
+            maxw = max(aw - self._x - 4, self._wmin)
+            maxh = max(ah - self._y - 4, self._hmin)
+            nw, nh = self._w, self._h
+            if "x" in axis:
+                nw = max(self._wmin, min(self._zw + (e.x_root - self._zx), maxw))
+            if "y" in axis:
+                nh = max(self._hmin, min(self._zh + (e.y_root - self._zy), maxh))
+            if nw == self._w and nh == self._h:
+                return
+            self._w, self._h = nw, nh
+            self._apply_geo()
         except Exception:
             pass
 
