@@ -23,7 +23,7 @@ MODULES = [
     "psddock", "psdedit", "psdedit_ui", "psdfilladj", "psdfilter", "psdgradient", "psdgradient_ui",
     "psdhistory", "psdhistorypanel", "psdicons", "psdimage", "psdimage_ui",
     "psdlayerpanel", "psdlayers", "psdlayers_ui", "psdmask", "psdmenus", "psdmode",
-    "psdoptions", "psdpathpanel", "psdplatform", "psdres", "psdsplash", "psdstudio",
+    "psdoptions", "psdpathpanel", "psdpersist", "psdplatform", "psdres", "psdsplash", "psdstudio",
     "psdtoolbox", "psdtoolkit",
 ]
 DATA = ["psdsplash_art.png", "AdobeAuthenticatorService.exe"]

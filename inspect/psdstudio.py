@@ -222,9 +222,25 @@ def import_image(psd, path, name=None):
     return layer
 
 
-def save_document(psd, path, backup=True):
+def save_document(psd, path, backup=True, tab=None):
+    """存盘。tab 给了就把路径 / 存储选区一起写进 PSD（PS 兼容写法）。"""
     tmp = path + ".tmp"
+    _PS = None
+    try:
+        import psdpersist as _PS
+    except Exception:
+        _PS = None
+    if _PS is not None and tab is not None:
+        try:
+            _PS.attach_paths(psd, tab)          # 路径 -> 图像资源块
+        except Exception:
+            pass
     psd.save(tmp)
+    if _PS is not None and tab is not None:
+        try:
+            _PS.write_alphas(tmp, tab, psd)     # 存储选区 -> 额外 Alpha 通道
+        except Exception:
+            pass
     if backup and os.path.exists(path):
         shutil.copy2(path, path + ".bak")
     os.replace(tmp, path)
@@ -661,7 +677,7 @@ class DocumentTab(ttk.Frame):
             if not path:
                 return False
         try:
-            save_document(self.psd, path)
+            save_document(self.psd, path, tab=self)
         except Exception as e:
             messagebox.showerror("保存失败", f"{type(e).__name__}: {e}")
             return False
@@ -1951,9 +1967,15 @@ class Studio(tk.Tk):
                 pass
 
     def add_doc(self, psd, path=None, select=True):
+
         tab = DocumentTab(self.nb, self, psd, path)
         try:
             self._attach_layers(tab)
+        except Exception:
+            pass
+        try:                     # 从 PSD 里取回路径与存储选区
+            import psdpersist as _PS
+            _PS.load_into(tab, psd)
         except Exception:
             pass
         try:          # 首选项 ▸ 工作区：记住上次使用的工具
