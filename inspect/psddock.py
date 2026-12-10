@@ -574,15 +574,22 @@ class DockManager:
         nb = getattr(self.studio, "nb", None)
         if nb is not None:
             nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=max(H - band, 1))
+        # 底部条带只铺到右栏真正开始的那条 x：以右区第一列的落位为准，
+        # 不用 W-left_w-right_w 去猜——猜出来的宽度和右栏实际起边对不上，
+        # 条带右端和右栏之间就会留一条窗底色的暗缝。
+        right_x = W - right_w
+        for (z, _g), (cx, _cy, _cw, _ch) in list(self._cells.items()):
+            if z == "right":
+                right_x = min(right_x, cx)
+        band_w = max(right_x, 0)
+        self._band_w = band_w
         if bottom:
-            # 底部条带铺满整幅宽度：左列与右列都在 H-band 处收口，
-            # 若从 left_w 起铺，左列下方就会剩一块窗底色空档（面板交界的"空隙"）。
-            self._layout_bottom(bottom, 0, W, H, band)
+            self._layout_bottom(bottom, 0, band_w, H, band)
             # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
             try:
                 Hh = max(self.work.winfo_height(), 40)
                 if nb is not None:
-                    nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1),
+                    nb.place(x=left_w, y=0, width=max(band_w - left_w, 1),
                              height=max(Hh - band, 1))
             except Exception:
                 pass
@@ -645,8 +652,10 @@ class DockManager:
         if right_w > 0:
             self._splitter("right", W - right_w - 1, 0, 3, max(H - band, 40), "right")
         if band > 0:
-            self._splitter("bottom", left_w, H - band - 1,
-                           max(W - left_w - right_w, 10), 3, "bottom")
+            bw = getattr(self, "_band_w", None)
+            if bw is None:
+                bw = W - right_w
+            self._splitter("bottom", 0, H - band - 1, max(bw, 10), 3, "bottom")
 
     def _split_start(self, e, zone):
         key = self._last_key(zone)
