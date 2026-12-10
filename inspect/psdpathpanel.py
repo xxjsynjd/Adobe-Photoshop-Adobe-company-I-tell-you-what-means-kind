@@ -152,15 +152,23 @@ class PathsPanel(tk.Frame):
         self.studio = studio
         self._rows = []
         self._drag_src = None
-        self.lb = tk.Listbox(self, activestyle="none", exportselection=False,
-                             selectmode="extended",
-                             bd=0, highlightthickness=0,
-                             bg=bg, fg="#D4D4D4", selectbackground="#3A6EA5",
-                             selectforeground="#FFFFFF", font=("", 9))
-        self.lb.pack(side="top", fill="both", expand=True, padx=(2, 0), pady=(2, 0))
-        sb = tk.Scrollbar(self, orient="vertical", command=self.lb.yview)
-        sb.pack(side="right", fill="y")
-        self.lb.configure(yscrollcommand=sb.set)
+        self._sel_set = []          # 多选的路径下标（升序）
+        self._hover = False
+        self._holder = tk.Frame(self, bg=bg)
+        self._holder.pack(side="top", fill="both", expand=True, padx=(2, 0), pady=(2, 0))
+        self._sc = tk.Canvas(self._holder, bg="#F3F3F3", bd=0, highlightthickness=0)
+        self._sb = tk.Scrollbar(self._holder, orient="vertical", command=self._sc.yview)
+        self._sc.configure(yscrollcommand=self._sb.set)
+        self._sc.pack(side="left", fill="both", expand=True)
+        self._sb.pack(side="right", fill="y")
+        self._inner = tk.Frame(self._sc, bg="#F3F3F3")
+        self._win = self._sc.create_window((0, 0), window=self._inner, anchor="nw")
+        self._inner.bind("<Configure>",
+                         lambda e: self._sc.configure(scrollregion=self._sc.bbox("all")))
+        self._sc.bind("<Configure>",
+                      lambda e: self._sc.itemconfigure(self._win, width=e.width))
+        self.bind("<Enter>", lambda e: setattr(self, "_hover", True))
+        self.bind("<Leave>", lambda e: setattr(self, "_hover", False))
         tk.Frame(self, bg="#3A3A3A", height=1).pack(side="bottom", fill="x")
         self.bar = tk.Frame(self, bg=bg)
         self.bar.pack(side="bottom", fill="x", pady=(3, 3))
@@ -176,10 +184,8 @@ class PathsPanel(tk.Frame):
             b = _icon(self.bar, kind, fn)
             b.pack(side="left", padx=(2, 0), pady=1)
             self.btns[key] = b
-        self.lb.bind("<<ListboxSelect>>", self._on_pick)
-        self.lb.bind("<Double-Button-1>", lambda e: self.rename())
-        self.lb.bind("<Delete>", lambda e: (self.delete(), "break")[1])
-        self.lb.bind("<ButtonPress-1>", self._row_press)
+        # Delete 只在指针停在列表上时生效（否则会抢全应用的删除键）
+        self._holder.bind_all("<Delete>", self._on_delete_key, add="+")
         try:                      # 拖行到图标：全局跟踪指针
             self.bind_all("<B1-Motion>", self._drag_move, add="+")
             self.bind_all("<ButtonRelease-1>", self._drag_drop, add="+")
@@ -205,25 +211,127 @@ class PathsPanel(tk.Frame):
             idx = TK._st(tab).get("pen_cur")
         return idx
 
+    ROW_BG = "#F3F3F3"
+    SEL_BG = "#3A6EA5"
+
     def refresh(self):
         tab = self._tab()
         paths = self._paths(tab)
         cur = self._sel(tab) if tab is not None else None
-        self.lb.delete(0, "end")
-        self._rows = []
+        for w in list(self._inner.winfo_children()):
+            w.destroy()
+        self._rows = list(range(len(paths)))
+        keep = [i for i in getattr(self, "_sel_set", []) if i < len(paths)]
+        if not keep and isinstance(cur, int) and 0 <= cur < len(paths):
+            keep = [cur]
+        self._sel_set = keep
         for i, p in enumerate(paths):
-            n = len(p.get("anchors") or [])
-            state = "闭合" if p.get("closed") else "开放"
-            name = p.get("name") or ("工作路径" if i == len(paths) - 1 else "路径 %d" % (i + 1))
-            self.lb.insert("end", "%s   %d 点 · %s" % (name, n, state))
-            self._rows.append(i)
-        if cur is not None and 0 <= cur < len(paths):
-            self.lb.selection_clear(0, "end")
-            self.lb.selection_set(cur)
-            self.lb.see(cur)
+            self._mk_row(i, p, paths)
         if not paths:
-            self.lb.insert("end", "（还没有路径：用钢笔或自由钢笔勾一条）")
-            self.lb.itemconfigure(0, foreground="#7A7A7A")
+            tk.Label(self._inner, text="（还没有路径：用钢笔或自由钢笔勾一条）",
+                     bg=self.ROW_BG, fg="#7A7A7A", anchor="w",
+                     font=("", 9)).pack(fill="x")
+        try:
+            self._inner.update_idletasks()
+            self._sc.configure(scrollregion=self._sc.bbox("all"))
+        except Exception:
+            pass
+
+    def _mk_row(self, i, p, paths):
+        """一行：左边路径预览缩略图，右边名称/点数/开闭。"""
+        n = len(p.get("anchors") or [])
+        name = p.get("name") or ("工作路径" if i == len(paths) - 1 else "路径 %d" % (i + 1))
+        state = "闭合" if p.get("closed") else "开放"
+        sel = i in self._sel_set
+        bg = self.SEL_BG if sel else self.ROW_BG
+        fg = "#FFFFFF" if sel else "#1B1B1B"
+        row = tk.Frame(self._inner, bg=bg)
+        row.pack(fill="x", pady=(0, 1))
+        cell = tk.Frame(row, width=36, height=36, bg=bg)
+        cell.pack(side="left", padx=(4, 6), pady=1)
+        cell.pack_propagate(False)
+        cv = tk.Canvas(cell, width=32, height=32, bg="#FFFFFF", bd=0,
+                       highlightthickness=1, highlightbackground="#C8C8C8",
+                       cursor="hand2")
+        cv.pack()
+        self._draw_prev(cv, p, "#3A6EA5")
+        lbl = tk.Label(row, text="%s   %d 点 · %s" % (name, n, state), bg=bg, fg=fg,
+                       anchor="w", font=("", 9), cursor="hand2")
+        lbl.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        for w in (row, cell, cv, lbl):
+            w.bind("<ButtonPress-1>", lambda e, k=i: self._row_click(e, k))
+            w.bind("<Double-Button-1>", lambda e, k=i: self._rename_idx(k))
+
+    def _draw_prev(self, cv, p, col="#3A6EA5"):
+        """把一条路径按包围盒等比缩进 32×32 的格子里画出来。"""
+        anchors = p.get("anchors") or []
+        if not anchors:
+            return
+        xs = [a["x"] for a in anchors]
+        ys = [a["y"] for a in anchors]
+        w = max(1.0, max(xs) - min(xs))
+        h = max(1.0, max(ys) - min(ys))
+        pad = 4
+        s = min((32 - 2 * pad) / w, (32 - 2 * pad) / h)
+        cx = (min(xs) + max(xs)) / 2.0
+        cy = (min(ys) + max(ys)) / 2.0
+
+        def px(x):
+            return 16 + (x - cx) * s
+
+        def py(y):
+            return 16 + (y - cy) * s
+        pts = []
+        for x, y in ((a["x"], a["y"]) for a in anchors):
+            pts.extend([px(x), py(y)])
+        if len(pts) >= 6 and p.get("closed"):
+            pts.extend([pts[0], pts[1]])
+        if len(pts) >= 4:
+            cv.create_line(pts, fill=col, width=1)
+        else:
+            cv.create_oval(px(xs[0]) - 1, py(ys[0]) - 1, px(xs[0]) + 1, py(ys[0]) + 1,
+                           outline=col)
+
+    def _row_click(self, e, i):
+        tab = self._tab()
+        if tab is None:
+            return
+        if bool(e.state & 0x0001) and self._sel_set:        # Shift：加/减选
+            if i in self._sel_set:
+                self._sel_set = [k for k in self._sel_set if k != i] or [i]
+            else:
+                self._sel_set = sorted(self._sel_set + [i])
+        else:
+            self._sel_set = [i]
+        tab._path_sel = i
+        TK._st(tab).pop("pen_drag", None)
+        TK._draw_paths(tab)
+        self.refresh()
+        paths = self._paths(tab)
+        if 0 <= i < len(paths):
+            self.studio.status("选中路径 %d（%d 个锚点，%s）" % (
+                i + 1, len(paths[i]["anchors"]),
+                "闭合" if paths[i].get("closed") else "开放"))
+        self._drag_src = {"idx": i, "x": e.x_root, "y": e.y_root,
+                          "arm": False, "hot": None}
+
+    def _rename_idx(self, i):
+        tab = self._tab()
+        paths = self._paths(tab) if tab is not None else []
+        if not (0 <= i < len(paths)):
+            return
+        self._sel_set = [i]
+        try:
+            tab._path_sel = i
+        except Exception:
+            pass
+        self.rename()
+
+    def _on_delete_key(self, e=None):
+        if not getattr(self, "_hover", False):
+            return None
+        self.delete()
+        return "break"
 
     def _picked(self, tab=None):
         """当前多选的路径下标（升序）。"""
@@ -231,42 +339,14 @@ class PathsPanel(tk.Frame):
         if tab is None:
             return []
         n = len(self._paths(tab))
-        sel = [int(i) for i in self.lb.curselection() if int(i) < n]
+        sel = [int(i) for i in getattr(self, "_sel_set", []) if int(i) < n]
         if sel:
-            return sel
+            return sorted(set(sel))
         cur = self._sel(tab)
         return [cur] if isinstance(cur, int) and cur < n else []
 
-    def _on_pick(self, event=None):
-        tab = self._tab()
-        if tab is None:
-            return
-        sel = self.lb.curselection()
-        if not sel or not self._paths(tab):
-            return
-        i = int(sel[0])
-        if i >= len(self._paths(tab)):
-            return
-        tab._path_sel = i
-        TK._st(tab).pop("pen_drag", None)
-        TK._draw_paths(tab)
-        self.studio.status("选中路径 %d（%d 个锚点，%s）" % (
-            i + 1, len(TK._paths(tab)[i]["anchors"]),
-            "闭合" if TK._paths(tab)[i].get("closed") else "开放"))
-
     # ---------- 拖行到图标 ----------
     DRAG_ICONS = ("del", "dup", "new")
-
-    def _row_press(self, e):
-        try:
-            idx = self.lb.nearest(e.y)
-        except Exception:
-            return
-        if idx is None or idx < 0 or idx >= len(self._rows):
-            self._drag_src = None
-            return
-        self._drag_src = {"idx": idx, "x": e.x_root, "y": e.y_root,
-                          "arm": False, "hot": None}
 
     def _icon_at(self, xr, yr):
         for kind in self.DRAG_ICONS:
