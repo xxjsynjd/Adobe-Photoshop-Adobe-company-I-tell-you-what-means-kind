@@ -14,6 +14,137 @@ from tkinter import simpledialog
 import psdtoolkit as TK
 
 
+ICON_BG = "#3A3A3A"
+ICON_HI = "#3A6EA5"
+
+
+def _icon(parent, kind, cmd, tip=""):
+    """底部图标按钮：22×22 的 Canvas，用线条画出 PS 那套小图标。"""
+    n = 22
+    cv = tk.Canvas(parent, width=n, height=n, bg=ICON_BG, bd=0,
+                   highlightthickness=0, cursor="hand2")
+    fg = "#E8E8E8"
+
+    def draw():
+        cv.delete("all")
+        if kind == "fill":                     # 填充路径：实心圆
+            cv.create_oval(5, 5, 17, 17, fill=fg, outline=fg)
+        elif kind == "stroke":                 # 描边路径：粗圈
+            cv.create_oval(5, 5, 17, 17, outline=fg, width=2)
+        elif kind == "sel":                    # 路径→选区：虚线圈
+            cv.create_oval(4, 4, 18, 18, outline=fg, width=1, dash=(2, 2))
+        elif kind == "tosel":                  # 选区→路径：虚线圈 + 里头的锚点
+            cv.create_oval(4, 4, 18, 18, outline=fg, width=1, dash=(2, 2))
+            cv.create_rectangle(9, 9, 13, 13, outline=fg, width=1)
+        elif kind == "dup":                    # 复制：两个叠方块
+            cv.create_rectangle(4, 4, 13, 13, outline=fg, width=1)
+            cv.create_rectangle(8, 8, 17, 17, outline=fg, width=1)
+        elif kind == "new":                    # 新建：方块 + 加号
+            cv.create_rectangle(4, 4, 17, 17, outline=fg, width=1)
+            cv.create_line(10, 7, 10, 15, fill=fg)
+            cv.create_line(6, 11, 14, 11, fill=fg)
+        elif kind == "del":                    # 删除：垃圾桶
+            cv.create_rectangle(6, 8, 16, 18, outline=fg, width=1)
+            cv.create_line(4, 8, 18, 8, fill=fg)
+            cv.create_line(9, 4, 13, 4, fill=fg)
+            cv.create_line(9, 10, 9, 16, fill=fg)
+            cv.create_line(13, 10, 13, 16, fill=fg)
+        elif kind == "ren":                    # 改名：铅笔
+            cv.create_line(6, 16, 15, 7, fill=fg, width=2)
+            cv.create_line(15, 7, 17, 5, fill=fg, width=2)
+            cv.create_line(6, 16, 9, 15, fill=fg)
+    draw()
+    cv.tip = tip
+
+    def on_click(e):
+        cmd()
+        return "break"
+    cv.bind("<Button-1>", on_click)
+    cv.bind("<Enter>", lambda e: cv.configure(bg=ICON_HI))
+    cv.bind("<Leave>", lambda e: cv.configure(bg=ICON_BG))
+    return cv
+
+
+def _trace_contour(m):
+    """二值掩膜的**外轮廓**（Moore 邻域追踪），返回 [(x, y)] 闭合点列（像素角坐标）。"""
+    import numpy as np
+    m = np.asarray(m, bool)
+    ys, xs = np.where(m)
+    if len(xs) == 0:
+        return []
+    h, w = m.shape
+    y0 = int(ys.min())
+    x0 = int(xs[ys == y0].min())                # 最上一行里最左的实心像素
+    # 从 (x0, y0) 这个像素格子的左上角起走，沿外边界 Moore 追踪
+    nbr = [(-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1)]
+    pts = [(x0, y0)]
+    cx, cy = x0, y0
+    prev = (cx - 1, cy)                         # 假想的“来路”
+    for _ in range(4 * int(m.sum()) + 64):
+        # 从 prev 方向的下一个邻居开始顺时针找第一个实心邻居
+        d0 = nbr.index(((prev[0] - cx), (prev[1] - cy))) if ((prev[0] - cx), (prev[1] - cy)) in nbr else 0
+        found = None
+        for k in range(1, 9):
+            dx, dy = nbr[(d0 + k) % 8]
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < w and 0 <= ny < h and m[ny, nx]:
+                found = (nx, ny, (cx + nbr[(d0 + k - 1) % 8][0], cy + nbr[(d0 + k - 1) % 8][1]))
+                break
+        if found is None:
+            break
+        cx, cy, prev = found
+        pts.append((cx, cy))
+        if (cx, cy) == (x0, y0) and len(pts) > 2:
+            break
+    return pts
+
+
+def _dp(pts, eps):
+    """Douglas–Peucker 折线简化（开放折线）。"""
+    import math
+    if len(pts) < 3:
+        return list(pts)
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        ax, ay = pts[i]
+        bx, by = pts[j]
+        dx, dy = bx - ax, by - ay
+        norm = math.hypot(dx, dy) or 1e-9
+        best, bi = -1.0, -1
+        for k in range(i + 1, j):
+            px, py = pts[k]
+            d = abs(dy * (px - ax) - dx * (py - ay)) / norm
+            if d > best:
+                best, bi = d, k
+        if best > eps and bi > 0:
+            keep[bi] = True
+            stack.append((i, bi))
+            stack.append((bi, j))
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def _simplify_ring(pts, eps=1.6):
+    """闭合环简化：环上取最远的两点劈成两条折线各自 DP。"""
+    if len(pts) < 4:
+        return pts
+    a = 0
+    import math
+    best, bi = -1.0, 0
+    ax, ay = pts[0]
+    for k, (px, py) in enumerate(pts):
+        d = (px - ax) ** 2 + (py - ay) ** 2
+        if d > best:
+            best, bi = d, k
+    seg1 = _dp(pts[:bi + 1], eps)
+    seg2 = _dp(pts[bi:] + [pts[0]], eps)
+    return seg1[:-1] + seg2[:-1]
+
+
 class PathsPanel(tk.Frame):
     def __init__(self, master, studio):
         bg = master.cget("bg") or "#2B2B2B"
@@ -34,18 +165,16 @@ class PathsPanel(tk.Frame):
         self.bar = tk.Frame(self, bg=bg)
         self.bar.pack(side="bottom", fill="x", pady=(3, 3))
         self.btns = {}
-        for key, text, fn in (("sel", "选区", self.to_sel),
-                              ("fill", "填充", self.fill),
-                              ("stroke", "描边", self.stroke),
-                              ("del", "删除", self.delete),
-                              ("dup", "复制", self.duplicate),
-                              ("new", "新建", self.new_path),
-                              ("ren", "改名", self.rename)):
-            b = tk.Button(self.bar, text=text, bd=0, relief="flat", padx=4, pady=2,
-                          bg="#3A3A3A", fg="#E8E8E8", activebackground="#3A6EA5",
-                          activeforeground="#FFFFFF", command=fn,
-                          font=("", 9), cursor="hand2")
-            b.pack(side="left", padx=(3, 0))
+        for key, kind, fn in (("fill", "fill", self.fill),
+                              ("stroke", "stroke", self.stroke),
+                              ("sel", "sel", self.to_sel),
+                              ("tosel", "tosel", self.to_path),
+                              ("new", "new", self.new_path),
+                              ("del", "del", self.delete),
+                              ("dup", "dup", self.duplicate),
+                              ("ren", "ren", self.rename)):
+            b = _icon(self.bar, kind, fn)
+            b.pack(side="left", padx=(2, 0), pady=1)
             self.btns[key] = b
         self.lb.bind("<<ListboxSelect>>", self._on_pick)
         self.lb.bind("<Double-Button-1>", lambda e: self.rename())
@@ -157,7 +286,7 @@ class PathsPanel(tk.Frame):
         if w is None:
             return
         try:
-            w.configure(bg=("#3A6EA5" if on else "#3A3A3A"))
+            w.configure(bg=(ICON_HI if on else ICON_BG))
         except Exception:
             pass
 
@@ -220,6 +349,36 @@ class PathsPanel(tk.Frame):
 
     def stroke(self):
         self._act("stroke")
+
+    def to_path(self):
+        """把当前选区（真轮廓掩膜）转成一条闭合路径。"""
+        tab = self._tab()
+        if tab is None:
+            self.studio.status("先打开一个文档")
+            return
+        mask = getattr(tab, "selarr", None)
+        if mask is None:
+            self.studio.status("先在画布上做一个选区，再转成路径")
+            return
+        try:
+            pts = _trace_contour(mask)
+        except Exception as ex:
+            self.studio.status("轮廓追踪失败：%s" % ex)
+            return
+        if len(pts) < 4:
+            self.studio.status("选区太小，转不成路径")
+            return
+        pts = _simplify_ring(pts, 1.6)
+        anchors = [{"x": float(x), "y": float(y),
+                    "hin": (float(x), float(y)), "hout": (float(x), float(y))}
+                   for x, y in pts]
+        paths = TK._paths(tab)
+        paths.append({"anchors": anchors, "closed": True,
+                      "name": "路径 %d" % (len(paths) + 1)})
+        tab._path_sel = len(paths) - 1
+        TK._draw_paths(tab)
+        self.refresh()
+        self.studio.status("已把选区转换成路径（%d 个锚点）" % len(anchors))
 
     def _delete_idxs(self, tab, idxs):
         paths = self._paths(tab)
