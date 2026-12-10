@@ -557,7 +557,9 @@ class DockManager:
         if nb is not None:
             nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=max(H - band, 1))
         if bottom:
-            self._layout_bottom(bottom, left_w, W - left_w - right_w, H, band)
+            # 底部条带铺满整幅宽度：左列与右列都在 H-band 处收口，
+            # 若从 left_w 起铺，左列下方就会剩一块窗底色空档（面板交界的"空隙"）。
+            self._layout_bottom(bottom, 0, W, H, band)
             # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
             try:
                 Hh = max(self.work.winfo_height(), 40)
