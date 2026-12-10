@@ -960,6 +960,8 @@ class Studio(tk.Tk):
             MENU.refresh_panel_menu(self)
         except Exception:
             pass
+        self.after(300, lambda: (self.docks.activate("layers"),
+                                 self.docks.relayout())[1])   # 底部条带默认停在图层页
         self.after(300, self.docks.relayout)     # 控件全部 pack 完再排一次，避免启动时用旧尺寸
         if __import__("os").environ.get("PF_DEBUG_DOCK"):
             def _dbg():
