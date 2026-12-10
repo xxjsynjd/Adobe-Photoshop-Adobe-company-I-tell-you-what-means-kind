@@ -939,8 +939,10 @@ class Studio(tk.Tk):
         try:      # 图层/路径 固定并成底部一条带的一组标签页（Photoshop 的 图层/路径 页签）
             # 恢复出来的旧布局有时把两块各自堆在 bottom，几何算错会叠到屏幕外，
             # 这里强制归位：两者同组，只有一列，宽度吃满。
-            self.docks.dock(self.docks.panels["layers"], "bottom")
-            self.docks.dock(self.path_dock, "bottom",
+            # 站到右侧栏（跟 PS 一样：图层/路径是右栏的页签），别放底部条带——
+            # 底部条带的列宽/高度算法不稳，多块面板会互相压住继续留空当。
+            self.docks.dock(self.docks.panels["layers"], "right")
+            self.docks.dock(self.path_dock, "right",
                             self.docks.panels["layers"].group)
             self.docks.dock(self.brush_dock, "left")      # 画笔预设自成一列
             self.docks.dock(self.history_dock, "left",    # 历史记录并进画笔那一列的标签页

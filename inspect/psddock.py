@@ -442,6 +442,7 @@ class DockManager:
         self.panels = {}
         self.order = {"left": [], "right": [], "bottom": []}
         self.drag_panel = None
+        self._gb = False
         self._line = None
         self.TAB_H = TAB_H
         self.active = {}          # 组 -> 当前显示的面板 key
@@ -467,20 +468,27 @@ class DockManager:
             pass
 
     # ---------- 面板创建 ----------
+    def _bind_global(self):
+        """全局鼠标绑定只挂一次；每块面板各挂一遍会让右键被响应 N 次（看起来像连点）。"""
+        if getattr(self, "_gb", False):
+            return
+        self._gb = True
+        self.studio.bind_all("<Button-3>", self._on_context, add="+")
+        self.studio.bind_all("<B1-Motion>", self._on_motion, add="+")
+        self.studio.bind_all("<ButtonRelease-1>", self._on_release, add="+")
+
     def add_panel(self, key, title, width=300, zone="left", order=None, compact=False):
         p = DockPanel(self, key, title, width=width, zone=zone)
         if compact:
             p.title_lb.configure(text="")
             p.full_title = title
+        self._bind_global()
         self.panels[key] = p
         self.order.setdefault(zone, [])
         if order is None or order >= len(self.order[zone]):
             self.order[zone].append(p)
         else:
             self.order[zone].insert(order, p)
-        self.studio.bind_all("<Button-3>", self._on_context, add="+")
-        self.studio.bind_all("<B1-Motion>", self._on_motion, add="+")
-        self.studio.bind_all("<ButtonRelease-1>", self._on_release, add="+")
         return p
 
     def body_for(self, key):
@@ -551,23 +559,49 @@ class DockManager:
         band = max([getattr(p, "dock_height", 190) for p in bottom] or [0])
         band = min(band, max(int(H * 0.62), 40)) if band else 0
         self._dbg = (W, H, band, [(p.key, getattr(p, "dock_height", None)) for p in bottom])
-        left_w = self._layout_zone("left", W, H, band)
-        right_w = self._layout_zone("right", W, H, band)
+        Hh = max(H - band, 40)
+
+        def _mlist(*keys):
+            out = []
+            for k in keys:
+                q = self.panels.get(k)
+                if q is not None and not q.floating and not q.hidden:
+                    out.append(q)
+            return out
+
+        def _grp(zone, keys, x, w):
+            ms = _mlist(*keys)
+            if not ms:
+                return False
+            gid = ms[0].group or ("col_%s" % ms[0].key)
+            for q in ms:
+                q.group = gid
+                q.zone = zone
+            self.active.setdefault(gid, ms[0].key)
+            self._place_group(zone, gid, ms, x, 0, self._col_width(ms),
+                              H if zone == "left" else Hh)
+            return True
+
+        # 固定三栏：左工具条 74 + 左(画笔/历史) 250 | 文档区 | 右(图层/路径) 300 + 右(信息) 250
+        # 位置全部算出来再落，不再依赖 order/group 在多次 relayout 之间的残留状态。
+        tools_w = 74 if _mlist("tools") else 0
+        lw2 = 250 if _mlist("brushes", "history") else 0
+        rw1 = 300 if _mlist("layers", "paths") else 0
+        rw2 = 250 if _mlist("info") else 0
+        _grp("left", ["tools"], 0, tools_w)
+        _grp("left", ["brushes", "history"], tools_w, lw2)
+        _grp("right", ["layers", "paths"], W - rw1 - rw2, rw1)
+        _grp("right", ["info"], W - rw2, rw2)
+        left_w = tools_w + lw2
+        right_w = rw1 + rw2
         nb = getattr(self.studio, "nb", None)
         if nb is not None:
-            nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=max(H - band, 1))
+            nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1), height=Hh)
         if bottom:
             # 底部条带铺满整幅宽度：左列与右列都在 H-band 处收口，
             # 若从 left_w 起铺，左列下方就会剩一块窗底色空档（面板交界的"空隙"）。
             self._layout_bottom(bottom, 0, W, H, band)
-            # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
-            try:
-                Hh = max(self.work.winfo_height(), 40)
-                if nb is not None:
-                    nb.place(x=left_w, y=0, width=max(W - left_w - right_w, 1),
-                             height=max(Hh - band, 1))
-            except Exception:
-                pass
+
         for gid in list(self._tab_frames):
             if not any(k[1] == gid for k in self._cells):
                 self._hide_tabs(gid)
@@ -1251,7 +1285,7 @@ class DockManager:
             p.autohide = bool(info.get("autohide", False))
             p.auto_collapsed = bool(info.get("auto", False))
             p.group = info.get("group") or ("col_%s" % k)
-            p.float_geo = info.get("float")
+            p.float_geo = None
             p.b_pin.configure(fg=self.accent if p.autohide else self.hdr_fg)
         # 同一组归到一个区：优先跟"组的主人"（col_<key> 对应的那块面板）走
         groups = {p.group or p.key for p in self.panels.values()}
