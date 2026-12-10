@@ -10,7 +10,11 @@ import io
 import json
 
 from psd_tools.psd import PSD
-from psd_tools.psd.image_resources import ImageResource, AlphaNamesUnicode
+from psd_tools.psd.image_resources import (
+    ImageResource,
+    AlphaNamesUnicode,
+    AlphaIdentifiers,
+)
 from psd_tools.psd.vector import (
     Path,
     ClosedPath,
@@ -263,6 +267,10 @@ def write_alphas(path, tab, psd=None):
         names_obj = AlphaNamesUnicode([n for n in extra_names])
         rec.image_resources[1045] = ImageResource(
             key=1045, name="", data=names_obj
+        )
+        ids = AlphaIdentifiers([0x100000000 - (i + 1) for i in range(len(extra_names))])
+        rec.image_resources[1053] = ImageResource(
+            key=1053, name="", data=ids
         )
     except Exception:
         pass

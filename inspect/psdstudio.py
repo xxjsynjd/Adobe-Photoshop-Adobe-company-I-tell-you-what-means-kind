@@ -239,8 +239,14 @@ def save_document(psd, path, backup=True, tab=None):
     if _PS is not None and tab is not None:
         try:
             _PS.write_alphas(tmp, tab, psd)     # 存储选区 -> 额外 Alpha 通道
+            from psd_tools.psd import PSD as _PSD   # 写完再读一遍，坏了就退回纯存盘
+            with open(tmp, "rb") as _f:
+                _PSD.read(_f)
         except Exception:
-            pass
+            try:
+                psd.save(tmp)
+            except Exception:
+                pass
     if backup and os.path.exists(path):
         shutil.copy2(path, path + ".bak")
     os.replace(tmp, path)
