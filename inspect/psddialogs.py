@@ -421,3 +421,99 @@ def showwarning(title, message, parent=None, **kw):
 
 def showinfo(title, message, parent=None, **kw):
     return _msg(parent, title, message, "info")
+
+
+# ---------------- 确认框 / 输入框 ----------------
+
+class AskDialog(_Dlg):
+    """是/否确认：buttons 是 [(文字, 返回值, 是否高亮), ...]，靠右排。"""
+
+    def __init__(self, master, title, text, buttons):
+        self.text = text
+        self.buttons = buttons
+        super().__init__(master, title or "确认", 620, 280)
+
+    def _build(self):
+        head = tk.Frame(self.box, bg=BG)
+        head.pack(fill="both", expand=True, padx=14, pady=(14, 4))
+        tk.Label(head, text="❓", bg=BG, fg="#d9b05b",
+                 font=("Noto Sans CJK SC", 18)).pack(side="left", padx=(0, 10), anchor="n")
+        self.tx = tk.Text(head, bg=BG, fg=FG, relief="flat", font=F_UI, wrap="word",
+                          height=5, bd=0, highlightthickness=0)
+        self.tx.pack(side="left", fill="both", expand=True)
+        self.tx.insert("1.0", self.text)
+        self.tx.configure(state="disabled")
+        foot = tk.Frame(self.box, bg=BG)
+        foot.pack(fill="x", padx=14, pady=12)
+        for text, val, acc in reversed(list(self.buttons)):
+            _btn(foot, text, lambda v=val: self._done(v), 8, acc=acc).pack(side="right", padx=4)
+        self.box.bind("<Return>", lambda e: self._done(self.buttons[-1][1]))
+
+    def _done(self, val):
+        self.result = val
+        self._close()
+
+
+def _ask(parent, title, message, buttons):
+    d = AskDialog(parent, title, message, buttons)
+    d.wait()
+    return d.result
+
+
+def askyesno(title, message, parent=None, **kw):
+    return _ask(parent, title, message,
+                [("是", True, True), ("否", False, False)]) is True
+
+
+def askokcancel(title, message, parent=None, **kw):
+    return _ask(parent, title, message,
+                [("确定", True, True), ("取消", None, False)])
+
+
+def askretrycancel(title, message, parent=None, **kw):
+    return _ask(parent, title, message,
+                [("重试", True, True), ("取消", None, False)])
+
+
+def askyesnocancel(title, message, parent=None, **kw):
+    return _ask(parent, title, message,
+                [("是", True, True), ("否", False, False), ("取消", None, False)])
+
+
+class InputDialog(_Dlg):
+    """单行文本输入（替掉 simpledialog.askstring —— 原生那个在安卓上弹不出来）。"""
+
+    def __init__(self, master, title, prompt, initial=""):
+        self.prompt = prompt
+        self.result = None
+        self._init = initial
+        super().__init__(master, title or "输入", 560, 240)
+
+    def _build(self):
+        body = tk.Frame(self.box, bg=BG)
+        body.pack(fill="both", expand=True, padx=16, pady=(16, 6))
+        tk.Label(body, text=self.prompt, bg=BG, fg=FG, font=F_UI,
+                 anchor="w").pack(fill="x")
+        self.var = tk.StringVar(value=self._init)
+        ent = tk.Entry(body, textvariable=self.var, bg=BG2, fg=FG, insertbackground=FG,
+                       relief="flat", font=F_UI, bd=0, highlightthickness=1,
+                       highlightbackground="#55595c", highlightcolor=ACC)
+        ent.pack(fill="x", pady=(8, 0), ipady=6)
+        ent.focus_force()
+        ent.bind("<Return>", lambda e: self._ok())
+        ent.icursor("end")
+        self._ent = ent
+        foot = tk.Frame(self.box, bg=BG)
+        foot.pack(fill="x", padx=16, pady=12)
+        _btn(foot, "取消", self._cancel, 7).pack(side="right", padx=4)
+        _btn(foot, "确定", self._ok, 7, acc=True).pack(side="right", padx=4)
+
+    def _ok(self):
+        self.result = self.var.get()
+        self._close()
+
+
+def askstring(title, prompt, initialvalue="", parent=None, **kw):
+    d = InputDialog(parent, title, prompt, initialvalue)
+    d.wait()
+    return d.result

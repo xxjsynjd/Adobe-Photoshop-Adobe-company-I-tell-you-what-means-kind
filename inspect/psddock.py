@@ -549,7 +549,7 @@ class DockManager:
         self._cells = {}
         bottom = self._visible("bottom")
         band = max([getattr(p, "dock_height", 190) for p in bottom] or [0])
-        band = min(band, max(int(H * 0.45), 40)) if band else 0
+        band = min(band, max(int(H * 0.62), 40)) if band else 0
         self._dbg = (W, H, band, [(p.key, getattr(p, "dock_height", None)) for p in bottom])
         left_w = self._layout_zone("left", W, H, band)
         right_w = self._layout_zone("right", W, H, band)
@@ -973,7 +973,7 @@ class DockManager:
         # 2) 空白处：靠边新起一列
         bottom = self._visible("bottom")
         band = min(max([getattr(p, "dock_height", 190) for p in bottom] or [0]),
-                   max(int(H * 0.45), 40)) if bottom else 0
+                   max(int(H * 0.62), 40)) if bottom else 0
         if y >= H - EDGE:
             bh = max(band, BAND_BOTTOM)
             cols = self._col_bounds("bottom")

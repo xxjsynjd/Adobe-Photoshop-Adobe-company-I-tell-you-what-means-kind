@@ -24,6 +24,13 @@ try:
     messagebox.showerror = _PD.showerror
     messagebox.showinfo = _PD.showinfo
     messagebox.showwarning = _PD.showwarning
+    # 确认框也必须自绘：原生的会被无边框主窗压在后面，点了没反应（删除图层就像"点不动"）
+    messagebox.askyesno = _PD.askyesno
+    messagebox.askokcancel = _PD.askokcancel
+    messagebox.askretrycancel = _PD.askretrycancel
+    messagebox.askyesnocancel = _PD.askyesnocancel
+    simpledialog.askstring = _PD.askstring
+    simpledialog.askinteger = getattr(_PD, "askinteger", simpledialog.askinteger)
 except Exception as _e:      # pragma: no cover
     print("psddialogs 载入失败：%r" % (_e,), file=__import__("sys").stderr)
 from PIL import Image, ImageTk
@@ -906,6 +913,7 @@ class Studio(tk.Tk):
             pass
         self.toolbox.pack(fill="both", expand=True)
         _p = self.docks.add_panel("layers", "图层", 300, "left")
+        _p.dock_height = 360        # 图层列表要够高，别被压成一两行
         self.layer_panel = LP.LayerPanel(_p.body, None, width=300)
         self.layer_panel.pack(fill="both", expand=True)
         _p = self.docks.add_panel("info", "信息", 250, "left")
@@ -928,8 +936,11 @@ class Studio(tk.Tk):
         _p.dock_height = 240
         self.history_dock = _p
         self.docks.restore()
-        try:      # 路径默认和图层并成一组标签页（Photoshop 的 图层/路径 页签）
-            self.docks.dock(self.path_dock, "left",
+        try:      # 图层/路径 固定并成底部一条带的一组标签页（Photoshop 的 图层/路径 页签）
+            # 恢复出来的旧布局有时把两块各自堆在 bottom，几何算错会叠到屏幕外，
+            # 这里强制归位：两者同组，只有一列，宽度吃满。
+            self.docks.dock(self.docks.panels["layers"], "bottom")
+            self.docks.dock(self.path_dock, "bottom",
                             self.docks.panels["layers"].group)
             self.docks.dock(self.brush_dock, "left")      # 画笔预设自成一列
             self.docks.dock(self.history_dock, "left",    # 历史记录并进画笔那一列的标签页

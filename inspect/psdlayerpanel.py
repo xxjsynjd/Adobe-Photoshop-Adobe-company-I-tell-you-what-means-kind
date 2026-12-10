@@ -12,6 +12,7 @@
   · 顶部锁定条、底部不透明度滑块 + 混合模式保持原样
 对外接口仍与 ttk.Treeview 对齐（selection / selection_set / get_children / see / delete）。
 """
+import os
 import tkinter as tk
 from tkinter import ttk
 
@@ -88,6 +89,8 @@ class LayerPanel(ttk.Frame):
         self._sel = None
         self._rows = {}          # iid -> dict(row, name, meta, chk, lthumb, mthumb, chain, maskcell)
         self._order = []
+        # 图层列表要四行起步才像 PS：给底部条带一个够用的默认高度
+        self.dock_height = 360
         self._build_bar()
         self._build_footer()      # 先占住底部，免得面板被拉长时按钮条跑出屏幕外
         self._build_tools()
@@ -209,13 +212,16 @@ class LayerPanel(ttk.Frame):
         U.open_fill_adjust(tab, self.tools.get("filladj"))
 
     def on_row_double(self, layer):
-        """双击图层名：调整图层改参数（普通图层留给以后的重命名）。"""
+        """双击图层名：锁定背景→新建图层顶替；调整图层→改参数。"""
         tab = self._tab_or_status()
         if tab is None or layer is None:
             return
         try:
-            import psdfilladj as FA
             import psdlayers_ui as U
+            if U.is_background(tab, layer):
+                U.background_to_layer(tab, layer)
+                return
+            import psdfilladj as FA
             if FA.spec_of(layer) is not None:
                 U.edit_adjust(tab, layer)
         except Exception:
@@ -274,6 +280,7 @@ class LayerPanel(ttk.Frame):
         nodes["__doc__"] = None
 
         def walk(layers, prefix, depth):
+            layers = list(layers)          # PSDImage/Group 的 __len__ 不可靠，先物化
             for i in reversed(range(len(layers))):
                 layer = layers[i]
                 p = prefix + (i,)
@@ -289,7 +296,13 @@ class LayerPanel(ttk.Frame):
                 if layer.is_group() and iid not in self.collapsed:
                     walk(layer, p, depth + 1)
 
-        walk(psd, (), 0)
+        try:
+            walk(psd, (), 0)
+        except Exception:
+            import traceback, sys
+            print("[PF] rebuild walk 失败: %r" % (psd,), file=sys.stderr)
+            traceback.print_exc()
+            traceback.print_exc(file=open(os.path.expanduser("~/pf_walk_err.txt"), "a"))
         if prev in self._rows:
             self.select(prev)
         else:

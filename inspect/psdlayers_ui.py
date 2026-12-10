@@ -1028,12 +1028,145 @@ def new_group(tab):
     after_layer_change(tab, f"已创建图层组「{grp.name}」", reselect=grp)
 
 
+# ---------- 背景图层（锁定） ----------
+
+try:
+    import psddialogs as _PD
+except Exception:           # pragma: no cover
+    _PD = None
+
+_BG_NAMES = ("背景", "Background", "背景图层")
+
+
+def is_background(tab, lay=None):
+    """最底层、名字是「背景」的那一层，等价于 PS 的锁定背景。"""
+    if lay is None:
+        lay = selected_layer(tab)
+    if lay is None or lay.is_group():
+        return False
+    try:
+        layers = list(tab.psd)
+    except Exception:
+        return False
+    if lay not in layers or layers.index(lay) != 0:
+        return False
+    return (lay.name or "").strip() in _BG_NAMES
+
+
+def _hex_rgb(c, default=(255, 255, 255)):
+    try:
+        c = (c or "").lstrip("#")
+        return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        return default
+
+
+class NewFromBgDialog(_PD._Dlg if _PD else object):
+    """双击锁定背景弹出：PS 的「新建图层」，把背景换成可编辑的普通图层。"""
+
+    def __init__(self, master, size, fg_hex):
+        self._size = size
+        self._fg = fg_hex or "#FFFFFF"
+        super().__init__(master, "新建图层", 620, 380)
+
+    def _build(self):
+        P = _PD
+        body = tk.Frame(self.box, bg=P.BG)
+        body.pack(fill="both", expand=True, padx=16, pady=(14, 4))
+        body.grid_columnconfigure(1, weight=1)
+        tk.Label(body, text="背景图层已锁定，不能直接删除或编辑。\n"
+                            "在这里新建一个图层顶替它，原来那块背景会被移除。",
+                 bg=P.BG, fg=P.DIM, font=P.F_UI, justify="left", anchor="w")\
+            .grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 12))
+        tk.Label(body, text="名称", bg=P.BG, fg=P.FG, font=P.F_UI)\
+            .grid(row=1, column=0, sticky="w", pady=4)
+        self.name_var = tk.StringVar(value="图层 0")
+        ent = tk.Entry(body, textvariable=self.name_var, bg=P.BG2, fg=P.FG,
+                       insertbackground=P.FG, relief="flat", font=P.F_UI, bd=0,
+                       highlightthickness=1, highlightbackground="#55595c",
+                       highlightcolor=P.ACC)
+        ent.grid(row=1, column=1, sticky="we", padx=(10, 0), pady=4, ipady=5)
+        ent.bind("<Return>", lambda e: self._ok())
+        tk.Label(body, text="颜色", bg=P.BG, fg=P.FG, font=P.F_UI)\
+            .grid(row=2, column=0, sticky="w", pady=4)
+        cf = tk.Frame(body, bg=P.BG)
+        cf.grid(row=2, column=1, sticky="we", padx=(10, 0))
+        self.fill_var = tk.StringVar(value="无填充")
+        for t in ("无填充", "白色", "前景色"):
+            tk.Radiobutton(cf, text=t, variable=self.fill_var, value=t, bg=P.BG,
+                           fg=P.FG, selectcolor=P.BG2, activebackground=P.BG,
+                           activeforeground=P.FG, font=P.F_UI, bd=0,
+                           highlightthickness=0).pack(side="left", padx=(0, 8))
+        tk.Label(body, text="不透明度", bg=P.BG, fg=P.FG, font=P.F_UI)\
+            .grid(row=3, column=0, sticky="w", pady=4)
+        self.op_var = tk.IntVar(value=100)
+        tk.Scale(body, from_=0, to=100, orient="horizontal", variable=self.op_var,
+                 bg=P.BG, fg=P.FG, troughcolor=P.BG2, highlightthickness=0,
+                 bd=0, font=P.F_UI, showvalue=True)\
+            .grid(row=3, column=1, sticky="we", padx=(10, 0))
+        foot = tk.Frame(self.box, bg=P.BG)
+        foot.pack(fill="x", padx=16, pady=12)
+        P._btn(foot, "取消", self._cancel, 7).pack(side="right", padx=4)
+        P._btn(foot, "创建", self._ok, 7, acc=True).pack(side="right", padx=4)
+        ent.focus_force()
+        self._ent = ent
+
+    def _ok(self):
+        name = (self.name_var.get() or "").strip() or "图层 0"
+        self.result = {"name": name, "fill": self.fill_var.get(),
+                       "opacity": int(self.op_var.get())}
+        self._close()
+
+
+def background_to_layer(tab, lay=None):
+    """锁定背景 → 新建一个普通图层顶替，原背景块删除。"""
+    from psd_tools.api.layers import PixelLayer
+
+    bg = lay if (lay is not None and is_background(tab, lay)) else None
+    if bg is None:
+        for l in list(tab.psd):
+            if is_background(tab, l):
+                bg = l
+                break
+    if bg is None:
+        tab.studio.status("没有锁定背景，直接删就行")
+        return
+    fg_hex = getattr(tab.studio, "fg_hex", "#FFFFFF")
+    d = NewFromBgDialog(tab, tab.psd.size, fg_hex)
+    r = d.wait()
+    if not r:
+        return
+    size = tab.psd.size
+    fill = r["fill"]
+    if fill == "白色":
+        img = Image.new("RGBA", size, (255, 255, 255, 255))
+    elif fill == "前景色":
+        img = Image.new("RGBA", size, _hex_rgb(fg_hex) + (255,))
+    else:
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+    op = max(0, min(100, int(r.get("opacity", 100))))
+    if op < 100:
+        img.putalpha(img.getchannel("A").point(lambda a: int(a * op / 100.0)))
+    new = PixelLayer.frompil(img, tab.psd, "tmp")
+    new.name = r["name"]
+    try:
+        idx = list(tab.psd).index(bg)
+    except ValueError:
+        idx = 0
+    tab.psd.remove(bg)
+    tab.psd.insert(idx, new)          # 原位置（最底层），不改变其它层顺序
+    after_layer_change(tab, f"背景已替换为可编辑图层「{new.name}」", reselect=new)
+
+
 def delete_selected(tab):
-    """删除按钮：像素层直接删，组连子层一起删。"""
+    """删除按钮：像素层直接删，组连子层一起删；锁定背景走「新建图层顶替」。"""
     lay = selected_layer(tab)
     if lay is None:
         tab.studio.status("请先选中一个图层或组")
         return
+    if is_background(tab, lay):
+        tab.studio.status("「背景」是锁定图层，不能直接删；双击它或再点一次删除，用新图层顶替")
+        return background_to_layer(tab, lay)
     what = "图层组" if lay.is_group() else "图层"
     if not messagebox.askyesno("删除" + what, f"删除{what}「{lay.name}」？", parent=tab):
         return
