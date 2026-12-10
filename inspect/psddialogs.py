@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
-"""自绘对话框：替换 tkinter 原生 filedialog / messagebox。
+"""自绘对话框（主窗内的浮动块，不新开窗口）。
 
-安卓(Termux:X11) 上主窗是无边框 override-redirect 窗口，会压住所有受管窗口，
-而 Tk 原生文件框、消息框都是受管窗口，只能靠"把主窗压下去"才能露出来 ——
-表现就是主窗消失、关掉才回来。这里整套用 Toplevel 自绘（同样是无边框窗，
-新开就叠在主窗上面），主窗全程原地不动、不重绘。
+安卓(Termux:X11) 上主窗是无边框 override-redirect 窗口：
+- Tk 原生 filedialog / messagebox 是受管窗口，会被主窗压住；为了露头就把主窗压低，
+  表现就是「主窗消失、关掉才回来」；
+- 做成独立 Toplevel 也不干净：它一关，下面那块区域要被 X 重新曝光、重绘一次，
+  看起来就是关窗时闪一下。
+
+所以这里不开窗口：对话框是主窗里的一个 Frame，place 浮在正中央，主窗全程既不动
+也不重画，开关都一样。接口保持 tkinter.filedialog / messagebox 的同名函数，可直接替换。
 """
 
 import os
@@ -17,104 +21,102 @@ FG = "#e8e8e8"
 DIM = "#9a9a9a"
 ACC = "#3d6ea5"
 F_UI = ("Noto Sans CJK SC", 12)
+F_UI_B = ("Noto Sans CJK SC", 13, "bold")
 F_LIST = ("Noto Sans Mono CJK SC", 13)
 
 
-def _master(master):
-    return master or tk._default_root
+class _Dlg(object):
+    """主窗内的浮动面板：place 居中、grab 独占，Esc / ✕ / 按钮都能关。"""
 
-
-class _Dlg(tk.Toplevel):
     def __init__(self, master, title, w, h):
-        m = _master(master)
-        super().__init__(m)
-        self.withdraw()
-        self.title(title)
-        self.configure(bg=BG)
-        self.resizable(False, False)
+        self.top = (master or tk._default_root).winfo_toplevel()
         self.result = None
+        self._var = tk.IntVar(self.top, 0)
+        self._dx = self._dy = 0
+        self.box = tk.Frame(self.top, bg=BG, width=w, height=h,
+                            highlightthickness=1, highlightbackground="#222426")
+        self.box.pack_propagate(False)
         self._titlebar(title)
         self._build()
-        self.update_idletasks()
-        self._center(m, w, h)
-        self.deiconify()
+        self.box.place(relx=0.5, rely=0.5, anchor="center")
+        self.box.lift()
         try:
-            self.transient(m)
-            self.grab_set()
+            self.top.grab_set()
         except Exception:
             pass
-        self.bind("<Escape>", lambda e: self._cancel())
-        self.protocol("WM_DELETE_WINDOW", self._cancel)
-        self.after(30, self._focus)
+        self.top.bind_all("<Escape>", self._on_esc, add="+")
 
-    def _focus(self):
-        try:
-            self.focus_force()
-            self.lift()
-        except Exception:
-            pass
-
-    def _center(self, m, w, h):
-        try:
-            mx, my = m.winfo_rootx(), m.winfo_rooty()
-            mw, mh = m.winfo_width(), m.winfo_height()
-        except Exception:
-            mx = my = 80
-            mw, mh = 1200, 800
-        if mw < 200:
-            mw, mh = 1200, 800
-        x = mx + max(0, (mw - w) // 2)
-        y = my + max(0, (mh - h) // 2)
-        self.geometry("%dx%d+%d+%d" % (w, h, max(0, x), max(0, y)))
-
+    # -- 骨架
     def _titlebar(self, title):
-        """无边框窗没有系统标题条，自己画一条：显示标题 + 可拖动 + 关闭。"""
-        tb = tk.Frame(self, bg="#333638", height=34)
+        tb = tk.Frame(self.box, bg="#333638", height=34)
         tb.pack(fill="x", side="top")
         tb.pack_propagate(False)
-        tk.Label(tb, text=title, bg="#333638", fg=FG, font=F_UI).pack(side="left", padx=12)
+        tk.Label(tb, text=title, bg="#333638", fg=FG, font=F_UI_B).pack(side="left", padx=12)
         x = tk.Label(tb, text="✕", bg="#333638", fg="#dddddd",
                      font=("Noto Sans CJK SC", 14), cursor="hand2")
         x.pack(side="right", padx=12)
         x.bind("<Button-1>", lambda e: self._cancel())
-        for w in (tb,):
-            w.bind("<Button-1>", self._drag_start)
-            w.bind("<B1-Motion>", self._drag_move)
-        for c in tb.winfo_children():
-            c.bind("<Button-1>", self._drag_start)
-            c.bind("<B1-Motion>", self._drag_move)
+        for wgt in (tb,) + tuple(tb.winfo_children()):
+            wgt.bind("<Button-1>", self._drag_start)
+            wgt.bind("<B1-Motion>", self._drag_move)
 
     def _drag_start(self, e):
-        self._dx, self._dy = e.x_root - self.winfo_rootx(), e.y_root - self.winfo_rooty()
+        self._dx = e.x_root - self.box.winfo_rootx()
+        self._dy = e.y_root - self.box.winfo_rooty()
 
     def _drag_move(self, e):
         try:
-            self.geometry("+%d+%d" % (e.x_root - self._dx, e.y_root - self._dy))
+            x = max(0, e.x_root - self._dx - self.top.winfo_rootx())
+            y = max(0, e.y_root - self._dy - self.top.winfo_rooty())
+            self.box.place(x=x, y=y, anchor="nw")
         except Exception:
             pass
 
     def _build(self):
         raise NotImplementedError
 
+    def _on_esc(self, _e=None):
+        self._cancel()
+
     def _ok(self):
-        self.destroy()
+        self._close()
 
     def _cancel(self):
         self.result = None
-        self.destroy()
+        self._close()
+
+    def _close(self):
+        try:
+            self.top.unbind_all("<Escape>")
+        except Exception:
+            pass
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
+        try:
+            self.box.place_forget()
+            self.box.destroy()
+        except Exception:
+            pass
+        try:
+            self._var.set(1)
+        except Exception:
+            pass
 
     def wait(self):
-        self.wait_window(self)
+        try:
+            self.top.wait_variable(self._var)
+        except Exception:
+            pass
         return self.result
 
 
 def _btn(parent, text, cmd, width=8, acc=False):
-    b = tk.Button(parent, text=text, command=cmd, width=width,
-                  bg=(ACC if acc else "#4a4d4f"), fg=FG, activebackground="#5b6f8e",
-                  activeforeground="#ffffff", relief="flat", bd=0, font=F_UI,
-                  highlightthickness=0, cursor="hand2")
-    b.configure(height=1, padx=8, pady=6)
-    return b
+    return tk.Button(parent, text=text, command=cmd, width=width,
+                     bg=(ACC if acc else "#4a4d4f"), fg=FG, activebackground="#5b6f8e",
+                     activeforeground="#ffffff", relief="flat", bd=0, font=F_UI,
+                     highlightthickness=0, cursor="hand2", padx=8, pady=6)
 
 
 # ---------------- 文件选择 ----------------
@@ -126,10 +128,10 @@ class FileDialog(_Dlg):
         self.ft = list(filetypes or [("全部", "*")])
         self.dir = os.path.abspath(initialdir or os.path.expanduser("~"))
         self.name0 = initialfile or ""
-        super().__init__(master, title, 780, 510)
+        super().__init__(master, title, 780, 520)
 
     def _build(self):
-        top = tk.Frame(self, bg=BG)
+        top = tk.Frame(self.box, bg=BG)
         top.pack(fill="x", padx=12, pady=(12, 4))
         tk.Label(top, text="位置", bg=BG, fg=DIM, font=F_UI).pack(side="left")
         self.ent_dir = tk.Entry(top, bg=BG2, fg=FG, insertbackground=FG,
@@ -138,7 +140,7 @@ class FileDialog(_Dlg):
         self.ent_dir.bind("<Return>", lambda e: self._enter_path())
         _btn(top, "上级", self._up, 5).pack(side="left")
 
-        mid = tk.Frame(self, bg=BG)
+        mid = tk.Frame(self.box, bg=BG)
         mid.pack(fill="both", expand=True, padx=12, pady=4)
         self.lst = tk.Listbox(mid, bg=BG2, fg=FG, selectbackground=ACC,
                               selectforeground="#ffffff", relief="flat",
@@ -151,7 +153,7 @@ class FileDialog(_Dlg):
         self.lst.bind("<Double-Button-1>", self._dbl)
         self.lst.bind("<Return>", self._dbl)
 
-        mid2 = tk.Frame(self, bg=BG)
+        mid2 = tk.Frame(self.box, bg=BG)
         mid2.pack(fill="x", padx=12, pady=6)
         tk.Label(mid2, text="文件名", bg=BG, fg=DIM, font=F_UI).pack(side="left")
         self.ent_name = tk.Entry(mid2, bg=BG2, fg=FG, insertbackground=FG,
@@ -161,7 +163,7 @@ class FileDialog(_Dlg):
         if self.name0:
             self.ent_name.insert(0, self.name0)
 
-        foot = tk.Frame(self, bg=BG)
+        foot = tk.Frame(self.box, bg=BG)
         foot.pack(fill="x", padx=12, pady=(0, 12))
         self.hint = tk.Label(foot, text="", bg=BG, fg="#d9a05b", font=F_UI)
         self.hint.pack(side="left")
@@ -169,12 +171,20 @@ class FileDialog(_Dlg):
         _btn(foot, "打开" if self.mode == "open" else "保存", self._ok, 7, acc=True)\
             .pack(side="right", padx=8)
         self._fill()
+        self.box.after(30, self._grab_keys)
 
-    # -- 目录/文件列表
+    def _grab_keys(self):
+        try:
+            self.top.focus_force()
+            self.ent_name.focus_set()
+        except Exception:
+            pass
+
+    # -- 列表
     def _patterns(self):
         pats = []
         for _lbl, pat in self.ft:
-            pats.extend(pat.split())
+            pats.extend(str(pat).split())
         return pats
 
     def _fill(self):
@@ -196,12 +206,12 @@ class FileDialog(_Dlg):
                 dirs.append(n)
             elif "*" in pats or any(fnmatch.fnmatch(n.lower(), p.lower()) for p in pats):
                 files.append(n)
-        for n in dirs:                     # 目录排前面，跟真文件框一致
+        for n in dirs:
             self.lst.insert("end", "/ " + n)
             self.lst.itemconfigure("end", foreground="#8fc7ff")
         for n in files:
             self.lst.insert("end", "  " + n)
-        self.hint.configure(text="%d 项" % self.lst.size())
+        self.hint.configure(text="%d 个目录 / %d 个文件" % (len(dirs), len(files)))
 
     def _sel_name(self):
         sel = self.lst.curselection()
@@ -247,7 +257,7 @@ class FileDialog(_Dlg):
         if self.mode == "save":
             ext = ""
             for _lbl, pat in self.ft:
-                for p in pat.split():
+                for p in str(pat).split():
                     if p.startswith("*.") and "." in p:
                         ext = p[1:]
                         break
@@ -256,7 +266,7 @@ class FileDialog(_Dlg):
             if ext and not os.path.splitext(path)[1]:
                 path += ext
         self.result = path
-        self.destroy()
+        self._close()
 
 
 def ask_path(master, title, mode="open", filetypes=None, initialdir=None, initialfile=""):
@@ -279,31 +289,24 @@ class MessageDialog(_Dlg):
     def __init__(self, master, title, text, kind="info"):
         self.text = text
         self.kind = kind
-        super().__init__(master, title or "提示", 640, 300)
         self.result = True
+        super().__init__(master, title or "提示", 660, 320)
 
     def _build(self):
-        head = tk.Frame(self, bg=BG)
-        head.pack(fill="x", padx=14, pady=(14, 4))
+        head = tk.Frame(self.box, bg=BG)
+        head.pack(fill="both", expand=True, padx=14, pady=(14, 4))
         icon = {"error": "⛔", "warning": "⚠", "info": "ℹ"}.get(self.kind, "ℹ")
-        tk.Label(head, text=icon, bg=BG, fg="#d96a6a" if self.kind == "error" else "#d9b05b",
-                 font=("Noto Sans CJK SC", 18)).pack(side="left", padx=(0, 10))
+        tk.Label(head, text=icon, bg=BG,
+                 fg="#d96a6a" if self.kind == "error" else "#d9b05b",
+                 font=("Noto Sans CJK SC", 18)).pack(side="left", padx=(0, 10), anchor="n")
         self.tx = tk.Text(head, bg=BG, fg=FG, relief="flat", font=F_UI, wrap="word",
                           height=6, bd=0, highlightthickness=0)
         self.tx.pack(side="left", fill="both", expand=True)
         self.tx.insert("1.0", self.text)
         self.tx.configure(state="disabled")
-        foot = tk.Frame(self, bg=BG)
+        foot = tk.Frame(self.box, bg=BG)
         foot.pack(fill="x", padx=14, pady=12)
         _btn(foot, "确定", self._ok, 8, acc=True).pack(side="right")
-        self.after(60, self._focus)
-
-    def _focus(self):
-        try:
-            self.lift()
-            self.focus_force()
-        except Exception:
-            pass
 
 
 def _msg(parent, title, message, kind):

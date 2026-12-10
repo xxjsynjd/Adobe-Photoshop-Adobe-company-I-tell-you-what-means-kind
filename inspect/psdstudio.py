@@ -728,15 +728,14 @@ def checker(size, cell=None):
 
 # ---------- 新建对话框 ----------
 
-class NewDialog(tk.Toplevel):
-    def __init__(self, master):
-        super().__init__(master)
-        self.title("新建项目")
-        self.transient(master)
-        self.resizable(False, False)
-        self.result = None
+class NewDialog(_PD._Dlg):
+    """新建项目：也做成主窗内的浮动块，不再另开窗口（开关都不会闪主窗）。"""
 
-        f = ttk.Frame(self, padding=12)
+    def __init__(self, master):
+        super().__init__(master, "新建项目", 500, 240)
+
+    def _build(self):
+        f = ttk.Frame(self.box, padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="宽度").grid(row=0, column=0, sticky="w", pady=4)
         self.e_w = ttk.Entry(f, width=12)
@@ -759,11 +758,10 @@ class NewDialog(tk.Toplevel):
 
         btns = ttk.Frame(f)
         btns.grid(row=2, column=0, columnspan=4, pady=(12, 0), sticky="e")
-        ttk.Button(btns, text="取消", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right", padx=4)
         ttk.Button(btns, text="创建", command=self.ok).pack(side="right")
 
-        self.grab_set()
-        self.e_w.focus_set()
+        self.box.after(30, lambda: (self.top.focus_force(), self.e_w.focus_set()))
 
     def ok(self):
         try:
@@ -772,10 +770,10 @@ class NewDialog(tk.Toplevel):
             if not (1 <= w <= 300000 and 1 <= h <= 300000):
                 raise ValueError("尺寸超出范围")
         except ValueError as e:
-            messagebox.showerror("尺寸无效", str(e), parent=self)
+            messagebox.showerror("尺寸无效", str(e))
             return
         self.result = (NEW_MODES[self.cb_mode.get()], (w, h), self.cb_bg.get())
-        self.destroy()
+        self._close()
 
 
 # ---------- 主窗口 ----------
@@ -1938,7 +1936,7 @@ class Studio(tk.Tk):
     # -- 菜单动作
     def new_document(self):
         dlg = NewDialog(self)
-        self.wait_window(dlg)
+        dlg.wait()
         if not dlg.result:
             return
         mode, size, bg = dlg.result
