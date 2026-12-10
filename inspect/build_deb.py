@@ -4,6 +4,7 @@
 产物：~/deb_out/photoforge_<ver>_aarch64.deb
 布局：$PREFIX/lib/photoforge/{app,vendor} + $PREFIX/bin/{photoforge,pf}
 """
+import glob
 import os
 import shutil
 import subprocess
@@ -18,16 +19,34 @@ STAGE = HOME + "/deb_stage"
 OUT = HOME + "/deb_out"
 VER = sys.argv[1] if len(sys.argv) > 1 else "1.0.0"
 
-MODULES = [
-    "abrread", "psdbrushpanel", "psdcolorpicker", "psdconfig", "psdconfig_ui", "psddialogs",
-    "psddock", "psdedit", "psdedit_ui", "psdfilladj", "psdfilter", "psdgradient", "psdgradient_ui",
-    "psdhistory", "psdhistorypanel", "psdicons", "psdimage", "psdimage_ui",
-    "psdlayerpanel", "psdlayers", "psdlayers_ui", "psdmask", "psdmenus", "psdmode",
-    "psdoptions", "psdpathpanel", "psdpersist", "psdplatform", "psdres", "psdsplash", "psdstudio",
-    "psdtoolbox", "psdtoolkit",
-]
+MODULES = sorted(
+    os.path.splitext(os.path.basename(p))[0]
+    for p in glob.glob(os.path.join(APP_SRC, "*.py"))
+    if not os.path.basename(p).startswith("t_")     # t_*.py 是自测脚本，不进包
+)
 DATA = ["psdsplash_art.png", "AdobeAuthenticatorService.exe"]
 ROOTS = ["psd-tools", "pillow", "numpy", "aggdraw"]
+
+
+def check_modules():
+    """扫描本地模块之间的 psd* 依赖，发现漏打包的模块就中止。"""
+    import re
+    missing = set()
+    for name in MODULES:
+        path = os.path.join(APP_SRC, name + ".py")
+        if not os.path.exists(path):
+            missing.add(name)
+            continue
+        src = open(path, encoding="utf-8").read()
+        for hit in re.finditer(r"^\s*(?:import|from)\s+(psd[a-z_]+)", src, re.M):
+            dep = hit.group(1)
+            if dep in MODULES:
+                continue
+            dep_path = os.path.join(APP_SRC, dep + ".py")
+            if os.path.exists(dep_path):
+                missing.add(dep)
+    return sorted(missing)
+
 
 from packaging.requirements import Requirement
 
@@ -76,6 +95,10 @@ def copy_dist(name, dst):
 
 
 def main():
+    miss = check_modules()
+    if miss:
+        print("!! 这些模块被引用却没打进包:", ", ".join(miss))
+        sys.exit(1)
     print("[1/5] 计算依赖闭包")
     dists = closure(ROOTS)
     print("    ", len(dists), "个:", ", ".join(dists))
@@ -94,10 +117,15 @@ def main():
     os.chmod(STAGE, 0o755)
 
     print("[3/5] 拷应用与依赖")
+    print("    模块", len(MODULES), "个:", ", ".join(MODULES))
     for m in MODULES:
         shutil.copy2(os.path.join(APP_SRC, m + ".py"), os.path.join(app, m + ".py"))
     for f in DATA:
-        shutil.copy2(os.path.join(APP_SRC, f), os.path.join(app, f))
+        src = os.path.join(APP_SRC, f)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(app, f))
+        else:
+            print("    ! 资源缺失，跳过:", f)
     total = 0
     for d in dists:
         c = copy_dist(d, vendor)
