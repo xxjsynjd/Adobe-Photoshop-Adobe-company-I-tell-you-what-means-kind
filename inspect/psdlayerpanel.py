@@ -679,8 +679,8 @@ class LayerPanel(ttk.Frame):
 
     # ---------------- 缩略图悬停：小手 + 手右下角的小虚线框 ----------------
     BADGE = 16          # 小提示框边长
-    BADGE_DX = 13       # 相对指针往右下让出的距离（贴着手形光标右下角）
-    BADGE_DY = 13
+    BADGE_DX = 11       # 相对指针往右下让出的距离（贴着手形光标右下角）
+    BADGE_DY = 11
 
     def _sel_sym(self, mods):
         ck = bool(mods & 0x0004)
