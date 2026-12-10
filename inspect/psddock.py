@@ -595,12 +595,12 @@ class DockManager:
             return
         fr = self._splits.get(name)
         if fr is None:
-            fr = tk.Frame(self.work, bg=self.line, bd=0, highlightthickness=0)
+            fr = tk.Frame(self.work, bg=self.bg, bd=0, highlightthickness=0)
             self._splits[name] = fr
             fr.bind("<Button-1>", lambda e, z=zone: self._split_start(e, z))
             fr.bind("<B1-Motion>", self._split_move)
         fr.configure(cursor=("sb_v_double_arrow" if zone == "bottom" else "sb_h_double_arrow"))
-        fr.place(x=max(x, 0), y=max(y, 0), width=max(w, 3), height=max(h, 3))
+        fr.place(x=max(x, 0), y=max(y, 0), width=max(w, 2), height=max(h, 2))
         try:
             fr.lift()
         except Exception:
@@ -611,12 +611,12 @@ class DockManager:
             key = self._last_key("left")
             if key:
                 h = H if self.panels[key].zone == "left" else H
-                self._splitter("left", left_w - 3, 0, 6, H, "left")
+                self._splitter("left", left_w - 1, 0, 3, H, "left")
         if right_w > 0:
-            self._splitter("right", W - right_w - 3, 0, 6, max(H - band, 40), "right")
+            self._splitter("right", W - right_w - 1, 0, 3, max(H - band, 40), "right")
         if band > 0:
-            self._splitter("bottom", left_w, H - band - 3,
-                           max(W - left_w - right_w, 10), 6, "bottom")
+            self._splitter("bottom", left_w, H - band - 1,
+                           max(W - left_w - right_w, 10), 3, "bottom")
 
     def _split_start(self, e, zone):
         key = self._last_key(zone)

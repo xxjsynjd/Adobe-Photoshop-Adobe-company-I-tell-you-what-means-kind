@@ -169,10 +169,37 @@ class _Dlg(object):
             self.box.destroy()
         except Exception:
             pass
+        # 关键：焦点必须交还主窗。否则 focus 落回桌面，Esc/后续按键会被桌面面板吃掉
+        # （Whisker 菜单弹出来盖住全屏），看起来就像关对话框时闪了一下桌面。
+        try:
+            self.top.lift()
+        except Exception:
+            pass
+        try:
+            self.top.after(15, self._return_focus)
+        except Exception:
+            pass
         try:
             self._var.set(1)
         except Exception:
             pass
+
+    def _return_focus(self):
+        if os.environ.get("PHOTOFORGE_NO_REFOCUS") == "1":
+            return
+        """关掉后把 X 输入焦点强行拉回主窗（否则焦点落桌面，Esc 会把桌面菜单弹出来）。"""
+        try:
+            self.top.focus_force()
+        except Exception:
+            pass
+        for name in ("_x_focus", "grab_focus"):
+            fn = getattr(self.top, name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+                break
 
     def wait(self):
         try:
