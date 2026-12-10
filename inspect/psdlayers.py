@@ -9,6 +9,7 @@ import os
 
 import numpy as np
 import psdimage as PI
+import psdfilladj as FA
 from PIL import Image
 
 def _nd():
@@ -370,6 +371,15 @@ def render(psd, styles=None, extra=None, masks=None):
             opacity = float(getattr(layer, "opacity", 255)) / 255.0
             mode = str(getattr(layer, "blend_mode", "NORMAL")).split(".")[-1]
             mode = {v: k for k, v in _PSD_ENUM.items()}.get(mode, "正常")
+            spec = FA.spec_of(layer) if not layer.is_group() else None
+            if spec is not None:                 # 调整图层：就地改「下面已经合成好的那一坨」
+                try:
+                    tmp = Image.fromarray((np.clip(base, 0, 1) * 255).astype(np.uint8), "RGBA")
+                    out = np.array(FA.apply(tmp, spec).convert("RGBA"), np.float32) / 255.0
+                    base[:] = out
+                except Exception:
+                    pass
+                continue
             if layer.is_group():
                 sub = canvas_empty()
                 walk(layer, path, sub)

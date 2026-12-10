@@ -24,6 +24,11 @@ except Exception:                       # 无 Tk 支持的 Pillow：缩略图退
 
 import psdlayers as L
 
+try:
+    import psdicons as ICO
+except Exception:                       # 图标模块缺了就退回文字按钮
+    ICO = None
+
 ROW_H = 46
 CELL_W = 34
 SEL_BG = "#3a6ea5"
@@ -84,8 +89,9 @@ class LayerPanel(ttk.Frame):
         self._rows = {}          # iid -> dict(row, name, meta, chk, lthumb, mthumb, chain, maskcell)
         self._order = []
         self._build_bar()
-        self._build_list()
-        self._build_footer()
+        self._build_footer()      # 先占住底部，免得面板被拉长时按钮条跑出屏幕外
+        self._build_tools()
+        self._build_list()        # 最后放列表：它吃掉中间剩下的高度
 
     # ---------------- 顶部：锁定条 ----------------
     def _build_bar(self):
@@ -121,10 +127,119 @@ class LayerPanel(ttk.Frame):
         self.canvas.bind("<Button-4>", lambda e: self.canvas.yview_scroll(-2, "units"))
         self.canvas.bind("<Button-5>", lambda e: self.canvas.yview_scroll(2, "units"))
 
+    # ---------------- 表格下面：图标按钮条 ----------------
+    def _build_tools(self):
+        """PS 图层面板底下那一排：删除 / 新建图层 / 新建组 / 填充·调整 / 蒙版。"""
+        if ICO is None:
+            return
+        bar = tk.Frame(self, bg="#f0f0f0")
+        bar.pack(side="bottom", fill="x", padx=6, pady=(3, 2))
+        self.tools = {}
+        spec = (("trash", "删除图层", self.on_delete),
+                ("newlayer", "新建图层", self.on_new_layer),
+                ("newgroup", "创建图层组", self.on_new_group),
+                ("filladj", "创建新的填充或调整图层", self.on_fill_adjust),
+                ("mask", "创建图层蒙版", self.on_mask))
+        for kind, tip, cmd in spec:
+            img = ICO.icon_kind(kind, 26, "#f0f0f0")
+            b = tk.Label(bar, bg="#f0f0f0", bd=0, image=img, cursor="hand2",
+                         padx=3, pady=2)
+            b.pack(side="left", padx=(0, 2))
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            b.bind("<Enter>", lambda e, t=tip, w=b: self._tool_tip(w, t))
+            b.bind("<Leave>", lambda e, w=b: self._tool_tip(w, None))
+            self.tools[kind] = b
+
+    def _tool_tip(self, widget, text):
+        """悬停提示：走状态栏，省得再起一个小 Tip 窗口挡住面板。"""
+        tip = getattr(self, "_tip_win", None)
+        if tip is not None:
+            try:
+                tip.destroy()
+            except Exception:
+                pass
+            self._tip_win = None
+        if not text:
+            return
+        try:
+            tip = tk.Toplevel(self)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            tk.Label(tip, text=text, bg="#ffffe1", fg="#1b1b1b", bd=1,
+                     relief="solid", padx=6, pady=2).pack()
+            tip.geometry("+%d+%d" % (widget.winfo_rootx(),
+                                     widget.winfo_rooty() - 26))
+            self._tip_win = tip
+        except Exception:
+            self._tip_win = None
+
+    # ---- 按钮动作：都转给 psdlayers_ui，面板只负责「谁被点了」
+    def _tab_or_status(self):
+        tab = getattr(self, "tab", None)
+        if tab is None:
+            return None
+        return tab
+
+    def on_delete(self):
+        tab = self._tab_or_status()
+        if tab is None:
+            return
+        import psdlayers_ui as U
+        U.delete_selected(tab)
+
+    def on_new_layer(self):
+        tab = self._tab_or_status()
+        if tab is None:
+            return
+        import psdlayers_ui as U
+        U.new_layer_quick(tab)
+
+    def on_new_group(self):
+        tab = self._tab_or_status()
+        if tab is None:
+            return
+        import psdlayers_ui as U
+        U.new_group(tab)
+
+    def on_fill_adjust(self):
+        tab = self._tab_or_status()
+        if tab is None:
+            return
+        import psdlayers_ui as U
+        U.open_fill_adjust(tab, self.tools.get("filladj"))
+
+    def on_row_double(self, layer):
+        """双击图层名：调整图层改参数（普通图层留给以后的重命名）。"""
+        tab = self._tab_or_status()
+        if tab is None or layer is None:
+            return
+        try:
+            import psdfilladj as FA
+            import psdlayers_ui as U
+            if FA.spec_of(layer) is not None:
+                U.edit_adjust(tab, layer)
+        except Exception:
+            pass
+
+    def on_mask(self):
+        tab = self._tab_or_status()
+        if tab is None:
+            return
+        layer = None
+        try:
+            sel = self.selection()
+            layer = self.nodes.get(sel[0]) if sel else None
+        except Exception:
+            layer = None
+        if layer is None or layer.is_group():
+            import psdlayers_ui as U
+            layer = U.active_layer(tab)
+        self.open_mask(layer)
+
     # ---------------- 底部：不透明度 + 混合模式 ----------------
     def _build_footer(self):
         f = ttk.Frame(self)
-        f.pack(fill="x", padx=6, pady=(4, 6))
+        f.pack(side="bottom", fill="x", padx=6, pady=(4, 6))
         f.columnconfigure(1, weight=1)
         ttk.Label(f, text="不透明度").grid(row=0, column=0, sticky="w")
         self.op_var = tk.DoubleVar(value=100.0)
@@ -349,6 +464,7 @@ class LayerPanel(ttk.Frame):
         maskcell.grid(row=0, column=5, padx=(0, 4))
 
         name_lbl = tk.Label(row, text=name, bg="#ffffff", anchor="w", fg="#1b1b1b")
+        name_lbl.bind("<Double-Button-1>", lambda e, l=layer: self.on_row_double(l))
         name_lbl.grid(row=0, column=6, sticky="we", padx=(2, 2))
         meta_lbl = tk.Label(row, text=meta, bg="#ffffff", fg="#666666", anchor="e")
         meta_lbl.grid(row=0, column=7, sticky="e", padx=(0, 4))

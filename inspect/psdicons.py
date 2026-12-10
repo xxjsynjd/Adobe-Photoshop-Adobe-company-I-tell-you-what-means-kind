@@ -402,6 +402,37 @@ def _draw(kind, sz, bg=None):
         for x in (10, 34):
             for y in (12, 32):
                 d.rectangle(S(x - 2, y - 2, x + 2, y + 2), fill=acc)
+    elif kind in ("trash", "delete"):
+        # 图层面板的垃圾桶：盖 + 桶身 + 三道竖纹
+        d.line(S(11, 13, 33, 13), fill=ink, width=w)
+        d.rectangle(S(16, 9, 28, 13), outline=ink, width=max(1, w - 1))
+        d.polygon([tuple(S(13, 15)), tuple(S(31, 15)), tuple(S(29, 36)), tuple(S(15, 36))],
+                  outline=ink, width=w)
+        for x in (18.5, 22, 25.5):
+            d.line(S(x, 19, x, 32), fill=acc, width=max(1, w - 1))
+    elif kind == "newlayer":
+        # 一张折角纸 + 右下角加号
+        d.rectangle(S(11, 7, 33, 33), outline=ink, width=w)
+        d.polygon([tuple(S(25, 7)), tuple(S(33, 15)), tuple(S(25, 15))], fill=MUTED)
+        d.ellipse(S(27, 25, 41, 39), fill=ACCENT)
+        d.line(S(34, 28, 34, 36), fill="#FFFFFF", width=w)
+        d.line(S(30, 32, 38, 32), fill="#FFFFFF", width=w)
+    elif kind == "newgroup":
+        # 文件夹 + 加号
+        d.polygon([tuple(S(9, 13)), tuple(S(18, 13)), tuple(S(21, 17)), tuple(S(35, 17)),
+                   tuple(S(35, 33)), tuple(S(9, 33))], outline=ink, width=w)
+        d.ellipse(S(27, 24, 41, 38), fill=ACCENT)
+        d.line(S(34, 27, 34, 35), fill="#FFFFFF", width=w)
+        d.line(S(30, 31, 38, 31), fill="#FFFFFF", width=w)
+    elif kind in ("filladj", "adjust"):
+        # 经典「半黑半白圆」= 填充/调整图层
+        d.ellipse(S(9, 9, 35, 35), fill=BG, outline=ink, width=w)
+        d.chord(S(9, 9, 35, 35), 90, 270, fill=ink)
+        d.ellipse(S(9, 9, 35, 35), outline=ink, width=w)
+    elif kind == "mask":
+        # 方框里嵌一个圆 = 图层蒙版
+        d.rectangle(S(9, 9, 35, 35), outline=ink, width=w)
+        d.ellipse(S(16, 18, 30, 32), outline=ACCENT, width=w)
     elif kind == "crop":
         d.line(S(12, 6, 12, 32), fill=ink, width=w)
         d.line(S(12, 32, 38, 32), fill=ink, width=w)

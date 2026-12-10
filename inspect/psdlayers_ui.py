@@ -958,3 +958,253 @@ def bind_keys(studio):
             studio.bind_all(k, lambda e, f=fn: (f(), "break")[1])
         except Exception:
             pass
+
+
+# ---------- 图层面板底部图标按钮 ----------
+import psdfilladj as FA
+
+
+def _next_name(tab, prefix):
+    n = 1
+    exist = set()
+    def walk(node):
+        for ch in node:
+            exist.add(ch.name)
+            if ch.is_group():
+                walk(ch)
+    walk(tab.psd)
+    while f"{prefix} {n}" in exist:
+        n += 1
+    return f"{prefix} {n}"
+
+
+def _insert_near(tab, new, layer=None, into_group=False):
+    """插到当前图层上面；当前选中的是组就放进组里最上层（PS 的默认行为）。"""
+    psd = tab.psd
+    cur = layer if layer is not None else selected_layer(tab)
+    if cur is not None and cur.is_group() and into_group:
+        cur.insert(0, new)
+        return
+    # psd-tools 的层序：列表下标越大越靠上（append 就是加到最顶），
+    # 所以「插到某层上面」= 插在它的 index + 1。
+    parent = getattr(cur, "parent", None) if cur is not None else None
+    if parent is not None and parent.is_group():
+        parent.insert(list(parent).index(cur) + 1, new)
+    elif cur is not None:
+        psd.insert(list(psd).index(cur) + 1, new)
+    else:
+        psd.append(new)
+
+
+def selected_layer(tab):
+    """当前选中项（组也算），没有就 None。"""
+    try:
+        sel = tab.tree.selection()
+    except Exception:
+        sel = ()
+    if not sel:
+        return None
+    lay = tab.nodes.get(sel[0])
+    if lay is None:
+        return None
+    return lay
+
+
+def new_layer_quick(tab):
+    """新建图层：不弹框，直接「图层 N」，插到当前图层上面。"""
+    from psd_tools.api.layers import PixelLayer
+    from PIL import Image as _Im
+    lay = PixelLayer.frompil(_Im.new("RGBA", tab.psd.size, (0, 0, 0, 0)), tab.psd, "tmp")
+    lay.name = _next_name(tab, "图层")
+    _insert_near(tab, lay)
+    after_layer_change(tab, f"已新建图层「{lay.name}」", reselect=lay)
+
+
+def new_group(tab):
+    """创建图层组：空组插到当前图层上面；当前是组就进组。"""
+    from psd_tools.api.layers import Group
+    grp = Group.new(name=_next_name(tab, "组"))
+    _insert_near(tab, grp, into_group=True)
+    after_layer_change(tab, f"已创建图层组「{grp.name}」", reselect=grp)
+
+
+def delete_selected(tab):
+    """删除按钮：像素层直接删，组连子层一起删。"""
+    lay = selected_layer(tab)
+    if lay is None:
+        tab.studio.status("请先选中一个图层或组")
+        return
+    what = "图层组" if lay.is_group() else "图层"
+    if not messagebox.askyesno("删除" + what, f"删除{what}「{lay.name}」？", parent=tab):
+        return
+    parent = getattr(lay, "parent", None)
+    if parent is not None and parent.is_group():
+        parent.remove(lay)
+    else:
+        tab.psd.remove(lay)
+    after_layer_change(tab, f"已删除{what}「{lay.name}」")
+
+
+# ---------- 填充 / 调整图层 ----------
+
+def _ask_params(tab, title, rows, initial=None):
+    """通用参数对话框：一行一个滑块 + 数字输入，返回 dict 或 None。"""
+    win = tk.Toplevel(tab)
+    win.title(title)
+    win.transient(tab.winfo_toplevel())
+    win.resizable(False, False)
+    body = ttk.Frame(win, padding=10)
+    body.pack(fill="both", expand=True)
+    val = {}
+
+    for i, (label, key, lo, hi, dflt, step, unit) in enumerate(rows):
+        d = (initial or {}).get(key, dflt)
+        var = tk.DoubleVar(value=d)
+        val[key] = var
+        ttk.Label(body, text=label).grid(row=i, column=0, sticky="w", pady=3)
+        sc = ttk.Scale(body, from_=lo, to=hi, variable=var, length=190)
+        sc.grid(row=i, column=1, sticky="we", padx=6, pady=3)
+        ent = tk.Entry(body, width=7, justify="right")
+        ent.grid(row=i, column=2, sticky="e", pady=3)
+        ent.insert(0, ("%g" % float(d)))
+
+        def sync_from_scale(e=None, var=var, ent=ent):
+            ent.delete(0, "end")
+            ent.insert(0, "%g" % round(float(var.get()), 2))
+
+        def sync_to_scale(e=None, var=var, ent=ent):
+            try:
+                var.set(float(ent.get()))
+            except Exception:
+                pass
+
+        sc.configure(command=sync_from_scale)
+        ent.bind("<Return>", sync_to_scale)
+        ent.bind("<FocusOut>", sync_to_scale)
+        if unit:
+            ttk.Label(body, text=unit).grid(row=i, column=3, sticky="w")
+
+    out = {}
+
+    def ok(_=None):
+        for k, v in val.items():
+            out[k] = float(v.get())
+        win.destroy()
+
+    def cancel(_=None):
+        win.destroy()
+
+    btns = ttk.Frame(body)
+    btns.grid(row=len(rows), column=0, columnspan=4, sticky="e", pady=(10, 0))
+    ttk.Button(btns, text="确定", command=ok).pack(side="right", padx=(6, 0))
+    ttk.Button(btns, text="取消", command=cancel).pack(side="right")
+    win.grab_set()
+    win.wait_window()
+    return out or None
+
+
+def new_fill(tab, kind):
+    """新建填充图层：纯色 / 渐变 / 图案。"""
+    params = {}
+    try:
+        if kind == "纯色填充":
+            c = colorchooser.askcolor(title="纯色填充 - 颜色", parent=tab,
+                                      color=getattr(tab.studio, "fg_color", "#808080") or "#808080")
+            if not c or not c[0]:
+                return
+            params["color"] = tuple(int(v) for v in c[0])
+        elif kind == "渐变填充":
+            c1 = colorchooser.askcolor(title="渐变 - 起始颜色", parent=tab, color="#ffffff")
+            if not c1 or not c1[0]:
+                return
+            c2 = colorchooser.askcolor(title="渐变 - 结束颜色", parent=tab, color="#000000")
+            if not c2 or not c2[0]:
+                return
+            p = _ask_params(tab, "渐变填充", [("角度", "angle", 0, 360, 90, 1, "°")])
+            if p is None:
+                return
+            params = dict(c1=tuple(int(v) for v in c1[0]),
+                          c2=tuple(int(v) for v in c2[0]), angle=p.get("angle", 90))
+        else:
+            p = _ask_pattern(tab)
+            if p is None:
+                return
+            params = {"pattern": p}
+    except Exception as e:
+        tab.studio.status(f"创建填充图层失败：{e}")
+        return
+    lay = FA.fill_layer(tab, kind, params)
+    _insert_near(tab, lay)
+    after_layer_change(tab, f"已新建「{lay.name}」", reselect=lay)
+
+
+def _ask_pattern(tab):
+    win = tk.Toplevel(tab)
+    win.title("图案填充")
+    win.transient(tab.winfo_toplevel())
+    body = ttk.Frame(win, padding=10)
+    body.pack()
+    var = tk.StringVar(value=FA.PATTERN_NAMES[0])
+    for n in FA.PATTERN_NAMES:
+        ttk.Radiobutton(body, text=n, value=n, variable=var).pack(anchor="w")
+    out = {}
+
+    def ok():
+        out["v"] = var.get()
+        win.destroy()
+    ttk.Button(body, text="确定", command=ok).pack(anchor="e", pady=(8, 0))
+    win.grab_set()
+    win.wait_window()
+    return out.get("v")
+
+
+def new_adjust(tab, kind):
+    """新建调整图层：弹参数框 → 透明承载层 + 参数，合成时生效。"""
+    rows = FA.ADJ_SPECS.get(kind, [])
+    params = {}
+    if rows:
+        p = _ask_params(tab, kind, rows)
+        if p is None:
+            return
+        params = p
+    lay, spec = FA.adjustment_layer(tab, kind, params)
+    _insert_near(tab, lay)
+    after_layer_change(tab, f"已新建调整图层「{kind}」", reselect=lay)
+
+
+def edit_adjust(tab, layer):
+    """双击调整图层：改参数。"""
+    spec = FA.spec_of(layer)
+    if spec is None:
+        return
+    rows = FA.ADJ_SPECS.get(spec.get("kind"), [])
+    if not rows:
+        tab.studio.status(f"「{layer.name}」没有可调参数")
+        return
+    p = _ask_params(tab, spec.get("kind"), rows, initial=spec.get("params"))
+    if p is None:
+        return
+    spec["params"].update(p)
+    after_layer_change(tab, f"已更新「{layer.name}」")
+
+
+def open_fill_adjust(tab, anchor=None):
+    """按钮弹的飞出菜单：填充三类 + 调整若干。"""
+    m = tk.Menu(tab, tearoff=0)
+    fill = tk.Menu(m, tearoff=0)
+    for n in FA.FILL_NAMES:
+        fill.add_command(label=n, command=lambda n=n: new_fill(tab, n))
+    m.add_cascade(label="填充", menu=fill)
+    adj = tk.Menu(m, tearoff=0)
+    for n in FA.ADJ_NAMES:
+        adj.add_command(label=n, command=lambda n=n: new_adjust(tab, n))
+    m.add_cascade(label="调整", menu=adj)
+    try:
+        if anchor is not None:
+            x = anchor.winfo_rootx()
+            y = anchor.winfo_rooty() + anchor.winfo_height()
+            m.tk_popup(x, y)
+        else:
+            m.tk_popup(tab.winfo_pointerx(), tab.winfo_pointery())
+    finally:
+        m.grab_release()

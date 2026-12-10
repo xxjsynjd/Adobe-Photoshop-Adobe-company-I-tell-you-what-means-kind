@@ -13,6 +13,19 @@ import tempfile
 import numpy as np
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
+
+# 原生 filedialog / messagebox 是受管窗口，会被无边框主窗压到后面（还会为了露头
+# 把主窗压下去，看着像主窗消失）。整套换成自绘对话框，主窗原地不动。
+try:
+    import psddialogs as _PD
+    filedialog.askopenfilename = _PD.askopenfilename
+    filedialog.asksaveasfilename = _PD.asksaveasfilename
+    filedialog.askdirectory = getattr(_PD, "askdirectory", filedialog.askdirectory)
+    messagebox.showerror = _PD.showerror
+    messagebox.showinfo = _PD.showinfo
+    messagebox.showwarning = _PD.showwarning
+except Exception as _e:      # pragma: no cover
+    print("psddialogs 载入失败：%r" % (_e,), file=__import__("sys").stderr)
 from PIL import Image, ImageTk
 from psd_tools import PSDImage
 from psd_tools.api.layers import PixelLayer
@@ -67,11 +80,64 @@ MIN_SCALE, MAX_SCALE = 0.02, 32.0
 
 
 # ---------- 对话框层 ----------
-# 主窗现在是普通窗口（交给 WM 管堆叠），对话框只需普通 Toplevel：WM 会让它浮在
-# 主窗上，也不会像以前 override-redirect 那样压在别的应用最前面。
-# 之前那套「给所有 Toplevel 加 overrideredirect + 在 Tcl 层劫持 toplevel」全部停用。
+# 桌面平台：主窗是普通窗口，对话框交给 WM 管，WM 自然会把它浮在主窗上。
+# 安卓/Termux：主窗是 override-redirect（永远压在受管窗口上面），普通 Toplevel
+# 会被它盖到后面去。所以这里在 Tcl 层劫持 toplevel：开对话框时先把主窗 lower，
+# 对话框一关（Unmap）再把主窗 raise 回来并交还键盘焦点。
 def _install_dialog_layer(root=None):
-    return
+    """安卓：主窗 override-redirect，会盖住受管窗口。分两类处理：
+       - 自己写的简单对话框（tk.Toplevel / psdoptions）→ 同样 overrideredirect，新窗天然在最上；
+       - Tk 原生对话框（.__tk_filedialog / .__tk__messagebox）→ 不能无边框，改为临时把主窗
+         lower，对话框销毁后再 raise 回来。"""
+    root = root or tk._default_root
+    if root is None:
+        return
+    try:
+        if not _PLAT.is_android():
+            return
+        tk_ = root.tk
+        if tk_.call("info", "commands", "__pf_orig_toplevel"):
+            return
+        tk_.eval('rename toplevel __pf_orig_toplevel')
+        tk_.eval(r"""
+proc toplevel {args} {
+    set w [uplevel 1 [list __pf_orig_toplevel {*}$args]]
+    if {[string match ".__tk_*" $w]} {          ;# 原生对话框：交给 WM，把主窗先压下去
+        catch {lift_main_away}
+        bind $w <Destroy> +[list after 100 __pf_uncover_main]
+    } else {
+        catch {wm overrideredirect $w 1}         ;# 自绘对话框：无边框，新窗叠在主窗之上
+        after idle [list __pf_center $w]
+    }
+    catch {__pf_dlg_open $w}                     ;# 冻结主窗重绘，别在下面一遍遍重画
+    bind $w <Destroy> +[list catch [list __pf_dlg_close $w]]
+    return $w
+}
+proc __pf_center {w} {                       ;# 无边框窗 WM 不会摆位置，自己居中到主窗
+    if {![winfo exists $w] || ![info exists ::__pf_main]} {return}
+    if {![winfo exists $::__pf_main]} {return}
+    catch {update idletasks}
+    set ww [winfo reqwidth $w]; set wh [winfo reqheight $w]
+    set mx [winfo rootx $::__pf_main]; set my [winfo rooty $::__pf_main]
+    set mw [winfo width $::__pf_main];  set mh [winfo height $::__pf_main]
+    catch {wm geometry $w "+[expr {$mx + ($mw - $ww)/2}]+[expr {$my + ($mh - $wh)/2}]"}
+}
+proc lift_main_away {} {
+    if {[info exists ::__pf_main] && [winfo exists $::__pf_main]} {
+        catch {lower $::__pf_main}
+    }
+}
+proc __pf_uncover_main {} {
+    if {[info exists ::__pf_main] && [winfo exists $::__pf_main]} {
+        catch {raise $::__pf_main}
+    }
+}
+""")
+        tk_.call("set", "::__pf_main", str(root))
+        tk_.createcommand("__pf_dlg_open", getattr(root, "_dlg_open", lambda w: None))
+        tk_.createcommand("__pf_dlg_close", getattr(root, "_dlg_close", lambda w: None))
+    except Exception:
+        pass
 
 
 # 独立子进程里写 _MOTIF_WM_HINTS：类型必须是这个 atom 本身（xprop 只能写成 CARDINAL，
@@ -454,6 +520,8 @@ class DocumentTab(ttk.Frame):
         self.drag = None
 
     def render(self):
+        if getattr(self.studio, "_frozen", False):      # 对话框开着：主窗保持原画面，不重绘
+            return
         self.canvas.delete("all")
         self.lbl_zoom.configure(text=f"缩放 {self.scale*100:.0f}%")
         if not self.img:
@@ -794,6 +862,8 @@ class Studio(tk.Tk):
         self.after(400, self.grab_focus)
         self.after(650, self._strip_decor)   # 启动后再补一次：map 时 WM 可能已经先挂了框
         self.docs = []
+        self._dlgs = set()      # 当前打开的对话框（有一个开着就冻结主窗重绘）
+        self._frozen = False
         self.fg_hex = CFG.get(self.cfg, "canvas.fg", "#000000") or "#000000"
         self.bg_hex = CFG.get(self.cfg, "canvas.bg", "#FFFFFF") or "#FFFFFF"
         self.brushes = [dict(EDU.DEFAULT_BRUSH)]
@@ -1284,6 +1354,30 @@ class Studio(tk.Tk):
         if isinstance(w, (tk.Entry, tk.Text)) and w.winfo_exists():
             return
         self.grab_focus()
+
+    def _dlg_open(self, w):
+        """对话框打开：主窗先别重绘（用户要求子窗弹出时主窗保持原样、不刷新）。"""
+        try:
+            name = str(w)
+            self._dlgs.discard(name)
+            self._dlgs.add(name)
+            self._frozen = True
+        except Exception:
+            pass
+
+    def _dlg_close(self, w):
+        """对话框关掉：解冻并把主窗重画一次。"""
+        try:
+            self._dlgs.discard(str(w))
+            if not self._dlgs:
+                self._frozen = False
+                for t in getattr(self, "docs", []):
+                    try:
+                        t.render()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     def set_drag_freeze(self, on):
         """拖标题栏期间把画布图像先藏起来：Expose 重绘只要刷空白，拖起来就不会一路拖影。"""
