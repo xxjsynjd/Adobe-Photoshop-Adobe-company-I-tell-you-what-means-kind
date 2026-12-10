@@ -696,7 +696,7 @@ class ToolBox(ttk.Frame):
         self.cv_swap = self._mini(row, "\u21c4", self._swap_colors, "交换前景/背景 (X)")
 
         # 快速蒙版 / 屏幕模式
-        ttk.Separator(self, orient="horizontal").pack(fill="x", pady=4)
+        tk.Frame(self, bg="#A8A8A8", height=1).pack(fill="x", pady=(5, 5))
         qrow = ttk.Frame(self)
         qrow.pack(pady=(0, 2))
         self.cv_mask = tk.Canvas(qrow, width=26, height=26, bg="#f2f2f2", highlightthickness=1,

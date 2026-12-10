@@ -584,7 +584,7 @@ class DockManager:
         band_w = max(right_x, 0)
         self._band_w = band_w
         if bottom:
-            self._layout_bottom(bottom, 0, band_w, H, band)
+            self._layout_bottom(bottom, left_w, max(band_w - left_w, 40), H, band)
             # 底部条带落位后再校一次文档区高度：两者必须严丝合缝，不能留窗底色条
             try:
                 Hh = max(self.work.winfo_height(), 40)
@@ -650,7 +650,7 @@ class DockManager:
         if left_w > 0:
             key = self._last_key("left")
             if key:
-                self._splitter("left", left_w - 1, 0, 3, max(H - band, 40), "left")
+                self._splitter("left", left_w - 1, 0, 3, H, "left")
         if right_w > 0:
             self._splitter("right", W - right_w - 1, 0, 3, max(H - band, 40), "right")
         if band > 0:
@@ -692,10 +692,10 @@ class DockManager:
             H = max(self.work.winfo_height(), 40)
         except Exception:
             pass
-        hmax = max(H - band, 40)
+        hmax = H
         for g, members in cols:
             w = self._col_width(members)
-            hh = H if (zone == "left" and g == "col_tools") else hmax
+            hh = hmax
             self._place_group(zone, g, members, x, 0, w, hh)
             x += w
         return total
